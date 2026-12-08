@@ -144,7 +144,7 @@ a:focus-visible, button:focus-visible {
 .brand {
   display: flex;
   align-items: baseline;
-  gap: 0.4rem;
+  gap: 0;
   margin: 0;
   font-size: 0.95rem;
   font-weight: 700;
