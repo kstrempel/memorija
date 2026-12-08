@@ -166,16 +166,18 @@ setting touches a memory file or version record.
 
 The header navigates three screens, each at its own address:
 
-- **Changes** (`/`) lists recorded changes newest first, grouped by day: time,
-  file path, cause, `+N -M`, and the version. Filter by timespan (`24h`
+- **Changes** (`/`) lists changes newest first, grouped by day: time, file
+  path, cause, `+N -M`, and the version. A memory file with no version record
+  appears as a `new` entry dated from the filesystem and showing no version;
+  selecting it opens the file's current content. Filter by timespan (`24h`
   default, `7d`, `all`) and by path; both are carried in the address, so a
-  reload or bookmark keeps them. Selecting a change opens the Reader at that
-  recorded version.
+  reload or bookmark keeps them. Selecting a recorded change opens the Reader
+  at that recorded version.
 - **Files** (`/files?q=`) lists every memory file in the memory root, grouped
-  by directory in path order, with its line count, latest version, and last
-  change time; files without recorded changes appear too. The intro reports
-  how many files are listed (`N of M` while filtering). Selecting one opens
-  the Reader at its latest version.
+  by directory in path order, with its line count, latest version, and one
+  timestamp — the time of its last change, or its creation time for a file with
+  no recorded changes. The intro reports how many files are listed (`N of M`
+  while filtering). Selecting one opens the Reader at its latest version.
 - **Reader** (`/file?path=<file>&version=<n>&from=changes|files`) renders the
   file from markdown in a `:: path` bar with the shown line count and its
   recorded versions as links, ending in `HEAD` (the current content); a past

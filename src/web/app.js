@@ -933,16 +933,15 @@ function renderChangesFeed() {
 }
 
 // One feed row: time, path, and the right cluster of cause, `+N -M`, and the
-// recorded version. It is a real link to the Reader at that version; the `▸`
-// marker is decorative CSS, not a disclosure control.
+// recorded version. A recorded change links to its version; a `new` entry has
+// no version, so it shows `—` and opens the file's current content (design
+// D2). It is a real link to the Reader; the `▸` marker is decorative CSS.
 function changeRow(change) {
-  var href =
-    "/file?path=" +
-    encodeURIComponent(change.path) +
-    "&version=" +
-    change.seq +
-    "&from=changes";
-  var row = link(href, "", "row change-row");
+  var row = link(
+    readerAddress(change.path, change.seq, "changes"),
+    "",
+    "row change-row"
+  );
   row.appendChild(element("span", "when", change.recorded_at.slice(11, 19)));
   row.appendChild(element("span", "file", change.path));
   var meta = element("span", "meta");
@@ -951,7 +950,9 @@ function changeRow(change) {
   size.appendChild(element("span", "added", "+" + change.added));
   size.appendChild(element("span", "removed", "-" + change.removed));
   meta.appendChild(size);
-  meta.appendChild(element("span", "version", "v" + change.seq));
+  meta.appendChild(
+    element("span", "version", change.seq === null ? "—" : "v" + change.seq)
+  );
   row.appendChild(meta);
   return row;
 }
@@ -1111,9 +1112,11 @@ function updateFilesCount(shown, total, filter) {
     : total + noun;
 }
 
-// One file row: path on the left, line count / version / last change as the
-// right cluster. It opens the Reader at the file's latest version; the `▸`
-// marker is decorative CSS, not a disclosure control.
+// One file row: path on the left, line count / version / created date / last
+// change as the right cluster. The created date is the file's first recorded
+// version when it has history, otherwise the filesystem's; when the two dates
+// are the same instant, one stamp carries both (design D5). It opens the
+// Reader at the file's latest version; the `▸` marker is decorative CSS.
 function fileRow(file) {
   var row = link(
     "/file?path=" + encodeURIComponent(file.path) + "&from=files",
@@ -1127,19 +1130,25 @@ function fileRow(file) {
       ? "—"
       : file.lines + (file.lines === 1 ? " line" : " lines");
   meta.appendChild(element("span", "lines", count));
-  if (file.latest_version !== null) {
-    meta.appendChild(
-      element("span", "version", "v" + file.latest_version)
-    );
-  }
-  if (file.last_changed) {
+  // Always render the version cell, empty when the file has no record, so the
+  // date column starts at the same place whether or not a version is shown.
+  meta.appendChild(
+    element(
+      "span",
+      "version",
+      file.latest_version === null ? "" : "v" + file.latest_version
+    )
+  );
+  // One timestamp is enough: a file with recorded history shows when it last
+  // changed (for a single version, that is also its creation); a file with no
+  // record shows when it was created, from the filesystem.
+  var stamp = file.last_changed || file.created;
+  if (stamp) {
     meta.appendChild(
       element(
         "span",
         "stamp",
-        file.last_changed.slice(0, 10) +
-          " " +
-          file.last_changed.slice(11, 16)
+        stamp.slice(0, 10) + " " + stamp.slice(11, 16)
       )
     );
   }
@@ -1523,15 +1532,21 @@ function applyPush(changes, files) {
   }
 }
 
-// How many changes in `next` are new against `previous`: a recorded change
-// is unique by path and per-path sequence number.
+// A feed row's identity: a recorded change by path and per-path sequence, a
+// `new` entry by path alone (it has no sequence).
+function feedKey(change) {
+  return change.path + ":" + (change.seq === null ? "new" : change.seq);
+}
+
+// How many changes in `next` are new against `previous`, keyed as `feedKey`
+// does, so a `new` entry counts once and not on every push.
 function newChangesSince(previous, next) {
   var seen = new Set();
   previous.forEach(function (change) {
-    seen.add(change.path + ":" + change.seq);
+    seen.add(feedKey(change));
   });
   return next.filter(function (change) {
-    return !seen.has(change.path + ":" + change.seq);
+    return !seen.has(feedKey(change));
   }).length;
 }
 
