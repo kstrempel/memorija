@@ -563,7 +563,23 @@ h2 {
 
 /* ----------------------------------------------------------------- reader -- */
 
-.reader-head .lines { color: var(--muted); font-size: 0.8rem; }
+.reader-head .lines { color: var(--muted); font-size: 0.8rem; margin-left: auto; }
+
+/* The Reader's copy control (design D3, D4): a chip-like button beside the
+   line count that copies the shown version's raw markdown. Its confirmation
+   swaps the label and marks the button while it stands. */
+.copy-markdown {
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.18rem 0.55rem;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.copy-markdown:hover { border-color: var(--rule-strong); color: var(--ink); }
+.copy-markdown.copied { border-color: var(--accent); color: var(--accent); }
 
 .back {
   display: inline-block;

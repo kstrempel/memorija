@@ -27,6 +27,7 @@ var state = {
   reader: null,
   readerBody: null,
   readerLines: null,
+  readerHead: null,
   // The diagrams drawn in the Reader body, so an appearance change can redraw
   // them from their sources; the token drops draws that a screen change or a
   // new file overtook (design D4).
@@ -662,6 +663,7 @@ function render() {
   state.readerBody = null;
   state.reader = null;
   state.readerLines = null;
+  state.readerHead = null;
   state.readerOffered = null;
   state.readerUpdateBanner = null;
   // Drop the previous screen's diagrams: a draw still in flight must not land
@@ -1176,6 +1178,103 @@ function loadFile(path, version) {
     });
 }
 
+// ------------------------------------------------------------ copy markdown --
+
+// The Reader's copy control (design D3): a labelled button in the head row
+// that copies the raw markdown of the version on screen. The source travels
+// with the rendered HTML in `state.reader.data.markdown`, so the copy is the
+// exact source and always matches the shown version (design D5).
+var COPY_LABEL = "Copy markdown";
+var COPIED_LABEL = "Copied";
+
+function copyControl() {
+  var button = element("button", "copy-markdown", COPY_LABEL);
+  button.type = "button";
+  button.setAttribute("aria-label", "Copy this file's markdown to the clipboard");
+  // The visible label swap is the confirmation; announce it too (design D4).
+  button.setAttribute("aria-live", "polite");
+  button.addEventListener("click", function () {
+    copyShownMarkdown(button);
+  });
+  return button;
+}
+
+// Write `text` to the clipboard, preferring the async API and falling back to
+// a hidden selection for a non-secure context (a LAN bind), an older browser,
+// or a refused async write (design D2). Resolves on success, rejects when both
+// paths fail.
+function writeClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(function () {
+      return legacyCopy(text);
+    });
+  }
+  return legacyCopy(text);
+}
+
+// The selection-based copy: a hidden textarea holds the text, so it works
+// without the clipboard API. Rejects when the browser refuses the copy too.
+function legacyCopy(text) {
+  return new Promise(function (resolve, reject) {
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.setAttribute("aria-hidden", "true");
+    // Off-screen but still selectable, so the copy works without moving the
+    // page or the scroll position.
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.left = "-1000px";
+    document.body.appendChild(area);
+    var selection = document.getSelection();
+    var previous =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    area.select();
+    var copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (error) {
+      copied = false;
+    }
+    document.body.removeChild(area);
+    if (previous && selection) {
+      selection.removeAllRanges();
+      selection.addRange(previous);
+    }
+    if (copied) {
+      resolve();
+    } else {
+      reject(new Error("the browser refused the clipboard write"));
+    }
+  });
+}
+
+// Copy the shown content and report the outcome without touching the screen's
+// state: a brief label swap on success, the shared inline notice on failure
+// (design D4). The shown file, version, and scroll position stay as they are.
+function copyShownMarkdown(button) {
+  var reader = state.reader;
+  if (!reader || !reader.data || typeof reader.data.markdown !== "string") {
+    return;
+  }
+  writeClipboard(reader.data.markdown).then(
+    function () {
+      clearNotice();
+      button.textContent = COPIED_LABEL;
+      button.classList.add("copied");
+      window.setTimeout(function () {
+        if (button.parentNode) {
+          button.textContent = COPY_LABEL;
+          button.classList.remove("copied");
+        }
+      }, 1200);
+    },
+    function () {
+      showNotice("Could not copy the markdown to the clipboard.");
+    }
+  );
+}
+
 function renderReader(target, params) {
   var path = params.get("path");
   var version = params.get("version");
@@ -1193,6 +1292,7 @@ function renderReader(target, params) {
   );
   state.readerLines = element("span", "lines", "");
   head.appendChild(state.readerLines);
+  state.readerHead = head;
   target.appendChild(head);
 
   if (!path) {
@@ -1245,6 +1345,16 @@ function renderReaderData(result) {
   }
 
   renderFileBar(slot, data);
+
+  // Offer the copy control only once content is actually shown (spec: no
+  // content to copy).
+  if (state.readerHead && state.readerHead.parentNode) {
+    var previous = state.readerHead.querySelector(".copy-markdown");
+    if (previous) {
+      previous.parentNode.removeChild(previous);
+    }
+    state.readerHead.appendChild(copyControl());
+  }
 
   if (!data.is_current) {
     var past = element("div", "past-version");

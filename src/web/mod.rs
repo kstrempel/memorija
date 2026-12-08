@@ -488,6 +488,10 @@ struct FileResponse {
     lines: usize,
     /// The content rendered from markdown into HTML (design D2).
     html: String,
+    /// The raw markdown of the content actually returned, for the Reader's
+    /// copy control (design D1 of `add-reader-copy-markdown`): the exact
+    /// source, never reconstructed from `html`.
+    markdown: String,
     /// The file's version timeline, oldest first (design D8).
     history: Vec<HistoryEntry>,
 }
@@ -591,7 +595,7 @@ async fn api_file(
     let latest_version = records.last().map(|record| record.seq);
     let history = history_of(&records);
 
-    let (version, is_current, lines, html) = match query.version.as_deref() {
+    let (version, is_current, lines, html, markdown) = match query.version.as_deref() {
         None => {
             let content = std::fs::read_to_string(&target.path).map_err(|error| {
                 api_error(
@@ -607,6 +611,7 @@ async fn api_file(
                 true,
                 content.lines().count(),
                 markdown::render(&content),
+                content,
             )
         }
         Some(raw) => {
@@ -623,6 +628,7 @@ async fn api_file(
                 Some(record.seq) == latest_version,
                 record.content.lines().count(),
                 markdown::render(&record.content),
+                record.content,
             )
         }
     };
@@ -635,6 +641,7 @@ async fn api_file(
             is_current,
             lines,
             html,
+            markdown,
             history,
         }),
     ))
@@ -985,6 +992,10 @@ mod tests {
         assert_eq!(json["is_current"], true, "the live content is current");
         assert_eq!(json["lines"], 7, "the rendered content's line count");
         assert_eq!(
+            json["markdown"], "# Heading\n\n- item\n\n```rust\ncode\n```\n",
+            "the raw markdown is the exact source, for the copy control: {json}"
+        );
+        assert_eq!(
             json["history"],
             serde_json::json!([]),
             "no version strip without records"
@@ -1018,6 +1029,10 @@ mod tests {
         let html = json["html"].as_str().unwrap();
         assert!(html.contains("a2"), "the live content: {html}");
         assert!(!html.contains("a1"), "not the older line: {html}");
+        assert_eq!(
+            json["markdown"], "a2\n",
+            "the live source is what a copy takes: {json}"
+        );
 
         // The version timeline is oldest first, with diff counts.
         let history = json["history"].as_array().expect("a history array");
@@ -1054,12 +1069,20 @@ mod tests {
         let html = json["html"].as_str().unwrap();
         assert!(html.contains("a1"), "version 1's content: {html}");
         assert!(!html.contains("a2"), "nothing from later versions: {html}");
+        assert_eq!(
+            json["markdown"], "a1\n",
+            "a past version copies its own recorded source, not the live file: {json}"
+        );
 
         // A multi-line past version reports its own line count, not the live
         // file's.
         let (_, body) = http_get(port, "/api/file?path=a.txt&version=2");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["lines"], 2, "version 2 is two lines: {json}");
+        assert_eq!(
+            json["markdown"], "a1\na2\n",
+            "version 2's recorded source: {json}"
+        );
 
         // The latest recorded version is still current when requested.
         let (_, body) = http_get(port, "/api/file?path=a.txt&version=3");
@@ -1226,6 +1249,10 @@ mod tests {
                 "{path}: {message}"
             );
             assert!(!body.contains("classified"), "no outside content: {body}");
+            assert!(
+                !body.contains("\"markdown\""),
+                "a refused request exposes no raw markdown: {body}"
+            );
         }
     }
 

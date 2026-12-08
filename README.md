@@ -27,7 +27,8 @@ back up or edit by hand.
 - **Web viewer** — `memorija web` opens a local, read-only viewer with three
   screens: a live Changes feed, a Files index with per-file metadata, and a
   Reader that can show any recorded version. It renders markdown, including
-  Mermaid diagrams, and updates itself.
+  Mermaid diagrams, updates itself, and lets you copy the raw markdown of the
+  shown file or version to the clipboard.
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -180,7 +181,9 @@ The header navigates three screens, each at its own address:
   recorded versions as links, ending in `HEAD` (the current content); a past
   version is marked as historical with a return to the latest. Without
   `version`, the current content is shown. Files with no recorded versions
-  show just their content. A fenced ` ```mermaid ` block is drawn as a
+  show just their content. A `Copy markdown` button copies the shown content's
+  raw markdown — the exact source, not the rendered text — to the clipboard. A
+  fenced ` ```mermaid ` block is drawn as a
   diagram in the appearance in effect, and redrawn when you change it; an
   invalid diagram leaves its source visible with a note instead.
 
