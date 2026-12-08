@@ -28,6 +28,11 @@ var state = {
   readerBody: null,
   readerLines: null,
   readerHead: null,
+  // Where the Reader was opened from, so returning (Arrow Left or the back
+  // link) restores the list, its filter, and the row cursor (design D10).
+  returnAddress: null,
+  returnRowHref: null,
+  pendingRowFocus: null,
   // The diagrams drawn in the Reader body, so an appearance change can redraw
   // them from their sources; the token drops draws that a screen change or a
   // new file overtook (design D4).
@@ -105,6 +110,17 @@ function filterHint() {
 var settingsDialog = document.getElementById("settings");
 var settingsOpen = document.getElementById("settings-open");
 
+function openSettings() {
+  if (!settingsDialog || settingsDialog.open) {
+    return;
+  }
+  if (typeof settingsDialog.showModal === "function") {
+    settingsDialog.showModal();
+  } else {
+    settingsDialog.setAttribute("open", "");
+  }
+}
+
 function closeSettings() {
   if (!settingsDialog) {
     return;
@@ -120,13 +136,7 @@ function closeSettings() {
 }
 
 if (settingsDialog && settingsOpen) {
-  settingsOpen.addEventListener("click", function () {
-    if (typeof settingsDialog.showModal === "function") {
-      settingsDialog.showModal();
-    } else {
-      settingsDialog.setAttribute("open", "");
-    }
-  });
+  settingsOpen.addEventListener("click", openSettings);
 
   settingsDialog.addEventListener("click", function (event) {
     if (event.target.closest("[data-settings-close]")) {
@@ -151,6 +161,71 @@ if (settingsDialog && settingsOpen) {
   // the control that opened it however the dialog was dismissed (design D2).
   settingsDialog.addEventListener("close", function () {
     settingsOpen.focus();
+  });
+}
+
+// The shortcuts help overlay (design D6, D7): a second native dialog, opened
+// from `?` or the header control and dismissed like the settings dialog. Its
+// list is static markup, so nothing here builds its contents.
+var shortcutsDialog = document.getElementById("shortcuts");
+var shortcutsOpen = document.getElementById("shortcuts-open");
+var shortcutsOpener = null;
+
+function openShortcuts(opener) {
+  if (!shortcutsDialog || shortcutsDialog.open) {
+    return;
+  }
+  shortcutsOpener = opener || null;
+  if (typeof shortcutsDialog.showModal === "function") {
+    shortcutsDialog.showModal();
+  } else {
+    shortcutsDialog.setAttribute("open", "");
+  }
+}
+
+function closeShortcuts() {
+  if (!shortcutsDialog) {
+    return;
+  }
+  if (typeof shortcutsDialog.close === "function") {
+    shortcutsDialog.close();
+  } else {
+    shortcutsDialog.removeAttribute("open");
+    if (shortcutsOpener) {
+      shortcutsOpener.focus();
+    }
+  }
+}
+
+if (shortcutsDialog) {
+  if (shortcutsOpen) {
+    shortcutsOpen.addEventListener("click", function () {
+      openShortcuts(shortcutsOpen);
+    });
+  }
+
+  shortcutsDialog.addEventListener("click", function (event) {
+    if (event.target.closest("[data-shortcuts-close]")) {
+      closeShortcuts();
+      return;
+    }
+    var bounds = shortcutsDialog.getBoundingClientRect();
+    var outside =
+      event.clientX < bounds.left ||
+      event.clientX > bounds.right ||
+      event.clientY < bounds.top ||
+      event.clientY > bounds.bottom;
+    if (outside) {
+      closeShortcuts();
+    }
+  });
+
+  // Focus returns to the control that opened the overlay; opened from the
+  // keyboard, that is wherever focus already was.
+  shortcutsDialog.addEventListener("close", function () {
+    if (shortcutsOpener) {
+      shortcutsOpener.focus();
+    }
   });
 }
 
@@ -655,6 +730,15 @@ function navigate(address, replace) {
 function render() {
   state.route = parseRoute();
   markNav(state.route.name);
+  // The Reader's remembered origin only lives while the Reader is open; a
+  // pending row focus only belongs on a list screen (design D10).
+  if (state.route.name !== "file") {
+    state.returnAddress = null;
+    state.returnRowHref = null;
+  }
+  if (state.route.name !== "changes" && state.route.name !== "files") {
+    state.pendingRowFocus = null;
+  }
   // Drop the previous screen's rebuild hooks before the new screen claims them.
   state.changesFeed = null;
   state.filesList = null;
@@ -699,6 +783,14 @@ function link(address, text, className) {
   return anchor;
 }
 
+// Open a list row: remember the list address and that row, so the Reader can
+// return there and restore the cursor (design D10), then show the row.
+function openRow(anchor) {
+  state.returnAddress = location.pathname + location.search;
+  state.returnRowHref = anchor.getAttribute("href");
+  navigate(state.returnRowHref, false);
+}
+
 // Intercept plain left clicks on same-origin links and route them in-page.
 document.addEventListener("click", function (event) {
   if (
@@ -720,10 +812,31 @@ document.addEventListener("click", function (event) {
     return;
   }
   event.preventDefault();
+  if (anchor.classList && anchor.classList.contains("row")) {
+    openRow(anchor);
+    return;
+  }
+  // The back link returns to the remembered row (design D10).
+  if (anchor.classList && anchor.classList.contains("back")) {
+    state.pendingRowFocus = state.returnRowHref || null;
+  }
   navigate(href, false);
 });
 
 window.addEventListener("popstate", render);
+
+// The list the Reader returns to: the address it was opened from, or the origin
+// screen named by `from` when it was opened directly (design D10).
+function readerBackAddress(from) {
+  return state.returnAddress || (from === "files" ? "/files" : "/changes");
+}
+
+// Return from the Reader to that list, restoring the row cursor there.
+function returnToOrigin() {
+  var from = state.reader ? state.reader.from : "changes";
+  state.pendingRowFocus = state.returnRowHref || null;
+  navigate(readerBackAddress(from), false);
+}
 
 // The current list screen's filter input, or null on a screen without one.
 function currentFilter() {
@@ -733,34 +846,29 @@ function currentFilter() {
   return screen.querySelector(".field input");
 }
 
-// `/` focuses the list filter and Escape releases it (spec: path filters focus
-// with a slash shortcut). Modifiers and anything editable are left alone, so
-// typing is never hijacked.
-document.addEventListener("keydown", function (event) {
-  if (event.key === "Escape") {
-    var focused = document.activeElement;
-    if (focused && focused.matches && focused.matches(".field input")) {
-      focused.blur();
-    }
-    return;
-  }
-  if (
-    event.defaultPrevented ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.key !== "/"
-  ) {
-    return;
-  }
-  var target = event.target;
-  if (
+// One global key dispatcher (spec: keyboard shortcuts). Escape is handled
+// first, so a focused filter is released and a native dialog's own Escape still
+// closes it; then every other shortcut is suppressed while a modifier is held,
+// an editable element has focus, or a dialog is open, so typing and open
+// dialogs are never hijacked.
+function isEditableTarget(target) {
+  return !!(
     target &&
     target.closest &&
     target.closest("input, textarea, select, [contenteditable]")
-  ) {
-    return;
-  }
+  );
+}
+
+function anyDialogOpen() {
+  return !!(
+    (settingsDialog && settingsDialog.open) ||
+    (shortcutsDialog && shortcutsDialog.open)
+  );
+}
+
+// Focus the current list screen's path filter; nothing to do where there is
+// none (spec: path filters focus with a slash shortcut).
+function focusCurrentFilter(event) {
   var input = currentFilter();
   if (!input) {
     return;
@@ -770,6 +878,150 @@ document.addEventListener("keydown", function (event) {
   var end = input.value.length;
   if (input.setSelectionRange) {
     input.setSelectionRange(end, end);
+  }
+}
+
+// The focused row of the current list, or null on another screen (design D4).
+function focusedRow() {
+  if (state.route.name !== "changes" && state.route.name !== "files") {
+    return null;
+  }
+  var rows = screen.querySelectorAll(".rows a.row");
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] === document.activeElement) {
+      return rows[i];
+    }
+  }
+  return null;
+}
+
+// Move the row cursor (design D4): DOM focus over the current list's row links,
+// the first or last row when none is focused, scrolled into view. Returns true
+// only when focus actually moved, so the caller swallows the arrow key just
+// then - at either end of the list, and on the Reader, the arrow keeps its
+// normal page scroll.
+function moveRowCursor(delta) {
+  if (state.route.name !== "changes" && state.route.name !== "files") {
+    return false;
+  }
+  var rows = Array.prototype.slice.call(screen.querySelectorAll(".rows a.row"));
+  if (rows.length === 0) {
+    return false;
+  }
+  var current = rows.indexOf(document.activeElement);
+  var next;
+  if (current === -1) {
+    next = delta > 0 ? 0 : rows.length - 1;
+  } else {
+    next = current + delta;
+    if (next < 0 || next >= rows.length) {
+      return false;
+    }
+  }
+  var row = rows[next];
+  row.focus();
+  if (row.scrollIntoView) {
+    row.scrollIntoView({ block: "nearest" });
+  }
+  return true;
+}
+
+// After returning to a list, put the cursor back on the row that was opened
+// (design D10). A live push may render the list before the fetch lands, so the
+// pending focus waits for its row rather than being dropped on a miss.
+function restoreRowFocus() {
+  var href = state.pendingRowFocus;
+  if (!href) {
+    return;
+  }
+  var rows = screen.querySelectorAll(".rows a.row");
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute("href") === href) {
+      state.pendingRowFocus = null;
+      rows[i].focus();
+      if (rows[i].scrollIntoView) {
+        rows[i].scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
+  }
+}
+
+document.addEventListener("keydown", function (event) {
+  if (event.key === "Escape") {
+    var focused = document.activeElement;
+    if (focused && focused.matches && focused.matches(".field input")) {
+      focused.blur();
+    }
+    return;
+  }
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) {
+    return;
+  }
+  if (anyDialogOpen()) {
+    return;
+  }
+  // The path filter is the one editable control the arrows leave: with it
+  // focused, Arrow Down / Arrow Up drop into the list rather than staying put
+  // (a single-line search box has no vertical cursor movement to lose). Every
+  // other key, and every other editable element, is left alone.
+  var target = event.target;
+  var leavesFilter =
+    (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+    !!(target && target.matches && target.matches(".field input"));
+  if (!leavesFilter && isEditableTarget(target)) {
+    return;
+  }
+  switch (event.key) {
+    case "/":
+      focusCurrentFilter(event);
+      return;
+    case "1":
+      event.preventDefault();
+      navigate("/changes", false);
+      return;
+    case "2":
+      event.preventDefault();
+      navigate("/files", false);
+      return;
+    case "s":
+      event.preventDefault();
+      openSettings();
+      return;
+    case "?":
+      event.preventDefault();
+      openShortcuts(null);
+      return;
+    case "ArrowDown":
+      if (moveRowCursor(1)) {
+        event.preventDefault();
+      }
+      return;
+    case "ArrowUp":
+      if (moveRowCursor(-1)) {
+        event.preventDefault();
+      }
+      return;
+    case "ArrowLeft":
+      if (state.route.name === "file") {
+        event.preventDefault();
+        returnToOrigin();
+      }
+      return;
+    case "ArrowRight": {
+      var selected = focusedRow();
+      if (selected) {
+        event.preventDefault();
+        openRow(selected);
+      }
+      return;
+    }
+    case "c":
+      event.preventDefault();
+      copyShownMarkdown(currentCopyButton());
+      return;
+    default:
+      return;
   }
 });
 
@@ -930,6 +1182,7 @@ function renderChangesFeed() {
     }
     rows.appendChild(changeRow(change));
   });
+  restoreRowFocus();
 }
 
 // One feed row: time, path, and the right cluster of cause, `+N -M`, and the
@@ -992,7 +1245,7 @@ function renderFiles(target, params) {
     element(
       "p",
       "muted",
-      "Every memory file in your memory directory, whether or not it has recorded changes."
+      "Every file in your memory."
     )
   );
   var meta = element("span", "screen-meta");
@@ -1068,7 +1321,7 @@ function renderFilesList() {
       element(
         "p",
         "muted empty",
-        "No memory files yet. Everything in your memory directory appears here, whether or not it has recorded changes."
+        "No memory files yet."
       )
     );
     return;
@@ -1098,6 +1351,7 @@ function renderFilesList() {
     });
     list.appendChild(rows);
   });
+  restoreRowFocus();
 }
 
 // The count names the files currently listed; a filter makes the total visible
@@ -1196,6 +1450,12 @@ function loadFile(path, version) {
 var COPY_LABEL = "Copy markdown";
 var COPIED_LABEL = "Copied";
 
+// The Reader's live copy control, when one is on screen: the `c` shortcut uses
+// it so the label still flips (design D5).
+function currentCopyButton() {
+  return state.readerHead ? state.readerHead.querySelector(".copy-markdown") : null;
+}
+
 function copyControl() {
   var button = element("button", "copy-markdown", COPY_LABEL);
   button.type = "button";
@@ -1261,6 +1521,8 @@ function legacyCopy(text) {
 // Copy the shown content and report the outcome without touching the screen's
 // state: a brief label swap on success, the shared inline notice on failure
 // (design D4). The shown file, version, and scroll position stay as they are.
+// The button is optional - the `c` shortcut calls this with whatever copy
+// control is on screen, or none - so the label swap is skipped when absent.
 function copyShownMarkdown(button) {
   var reader = state.reader;
   if (!reader || !reader.data || typeof reader.data.markdown !== "string") {
@@ -1269,6 +1531,9 @@ function copyShownMarkdown(button) {
   writeClipboard(reader.data.markdown).then(
     function () {
       clearNotice();
+      if (!button) {
+        return;
+      }
       button.textContent = COPIED_LABEL;
       button.classList.add("copied");
       window.setTimeout(function () {
@@ -1294,7 +1559,7 @@ function renderReader(target, params) {
   var head = element("div", "screen-head reader-head");
   head.appendChild(
     link(
-      from === "files" ? "/files" : "/changes",
+      readerBackAddress(from),
       from === "files" ? "← All files" : "← Recent changes",
       "back"
     )

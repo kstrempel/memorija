@@ -167,21 +167,25 @@ a:focus-visible, button:focus-visible {
   border-color: var(--accent);
 }
 
-/* The header ends with one settings button. The two controls it opens live in
-   the dialog below, so the header is navigation only (design D1). */
+/* The header ends with two controls: the shortcuts help and the settings gear.
+   They sit at the right edge after the navigation; the first carries the auto
+   margin that pushes the pair over (design D7). */
+.shortcuts-open,
 .settings-open {
   display: grid;
   place-items: center;
   width: 1.85rem;
   height: 1.7rem;
-  margin-left: auto;
   padding: 0;
   border: 1px solid var(--rule);
   background: var(--panel);
   color: var(--muted);
   cursor: pointer;
 }
+.shortcuts-open { margin-left: auto; font: inherit; font-size: 0.9rem; }
+.shortcuts-open:hover,
 .settings-open:hover { background: var(--panel-alt); color: var(--ink); }
+.shortcuts-open svg,
 .settings-open svg { width: 1rem; height: 1rem; display: block; }
 
 /* The settings dialog (design D1, D2): a native modal centred on the viewport,
@@ -203,6 +207,42 @@ a:focus-visible, button:focus-visible {
 /* Translucent so the page reflowing behind the dialog is the width preview
    (design D4). */
 .settings::backdrop { background: var(--scrim); }
+
+/* The shortcuts help overlay (design D6): the same native-dialog treatment as
+   settings, holding a two-column list of key and action. */
+.shortcuts {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  width: min(24rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--panel);
+  color: var(--ink);
+}
+.shortcuts::backdrop { background: var(--scrim); }
+
+.shortcut-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  gap: 0.3rem 0.9rem;
+  margin: 0;
+  font-size: 0.8rem;
+}
+.shortcut-list dt { margin: 0; text-align: right; white-space: nowrap; }
+.shortcut-list dd { margin: 0; color: var(--muted); }
+.shortcut-list kbd {
+  font: inherit;
+  border: 1px solid var(--rule);
+  padding: 0 0.3em;
+  color: var(--ink);
+  background: var(--page);
+}
 
 .settings-head {
   display: flex;

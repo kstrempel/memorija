@@ -13,8 +13,8 @@
   <nav class="screens" aria-label="Screens">
     <a href="/" data-screen="changes">Changes</a>
     <a href="/files" data-screen="files">Files</a>
-    <a href="/file" data-screen="file">Reader</a>
   </nav>
+  <button type="button" class="shortcuts-open" id="shortcuts-open" aria-label="Keyboard shortcuts" aria-haspopup="dialog" title="Keyboard shortcuts"><span aria-hidden="true">?</span></button>
   <button type="button" class="settings-open" id="settings-open" aria-label="Settings" aria-haspopup="dialog" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
 </header>
 <noscript>
@@ -50,6 +50,25 @@
     <span class="settings-note">Saved in this browser</span>
     <button type="button" class="settings-done" data-settings-close>Close</button>
   </footer>
+</dialog>
+<dialog class="shortcuts" id="shortcuts" aria-labelledby="shortcuts-title">
+  <header class="settings-head">
+    <h2 class="settings-title" id="shortcuts-title">Keyboard shortcuts</h2>
+    <button type="button" class="settings-close" data-shortcuts-close aria-label="Close shortcuts" title="Close shortcuts">&#10005;</button>
+  </header>
+  <div class="settings-body">
+    <dl class="shortcut-list">
+      <dt><kbd>/</kbd></dt><dd>Focus the path filter (Changes and Files)</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Release the filter, or close a dialog</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Show Changes or Files</dd>
+      <dt><kbd>&darr;</kbd> <kbd>&uarr;</kbd></dt><dd>Next or previous row, or leave the filter</dd>
+      <dt><kbd>&rarr;</kbd></dt><dd>Open the selected row</dd>
+      <dt><kbd>&larr;</kbd></dt><dd>Back from the Reader to the list</dd>
+      <dt><kbd>c</kbd></dt><dd>Copy the shown markdown (Reader)</dd>
+      <dt><kbd>s</kbd></dt><dd>Open settings</dd>
+      <dt><kbd>?</kbd></dt><dd>Show this help</dd>
+    </dl>
+  </div>
 </dialog>
 <script src="/app.js"></script>
 </body>

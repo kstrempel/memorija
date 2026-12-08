@@ -851,6 +851,46 @@ mod tests {
                 body.contains("/app.css") && body.contains("/app.js") && body.contains("/prefs.js"),
                 "{path} references the split assets: {body}"
             );
+            // The header navigation offers the two navigable screens only: the
+            // Reader is a detail view reached from a row, not a tab (design D1).
+            assert!(
+                body.contains(r#"data-screen="changes""#)
+                    && body.contains(r#"data-screen="files""#)
+                    && !body.contains(r#"data-screen="file""#),
+                "{path} navigates Changes and Files with no Reader entry: {body}"
+            );
+            // The header also offers the shortcuts help, and its dialog is
+            // served closed carrying the full key list (design D6, D7).
+            assert!(
+                body.contains(r#"aria-label="Keyboard shortcuts""#)
+                    && body.contains(r#"id="shortcuts-open""#),
+                "{path} carries the shortcuts control: {body}"
+            );
+            let shortcuts = body.find("<dialog class=\"shortcuts\"").unwrap_or_else(|| {
+                panic!("{path} serves the shortcuts dialog: {body}");
+            });
+            assert!(
+                body.contains("Keyboard shortcuts")
+                    && body.contains("data-shortcuts-close")
+                    && body.contains(">Esc<"),
+                "{path} fills the shortcuts dialog: {body}"
+            );
+            for key in [
+                ">/<", ">1<", ">2<", ">c<", ">&darr;<", ">&uarr;<", ">&larr;<", ">&rarr;<", ">s<",
+                ">?<",
+            ] {
+                assert!(
+                    body.contains(key),
+                    "{path} lists the shortcut `{key}`: {body}"
+                );
+            }
+            let shortcuts_tag_end =
+                shortcuts + body[shortcuts..].find('>').expect("a shortcuts start tag");
+            let shortcuts_start = &body[shortcuts..shortcuts_tag_end];
+            assert!(
+                !shortcuts_start.contains(" open"),
+                "{path} serves the shortcuts dialog closed: {shortcuts_start}"
+            );
             // The settings control and its dialog are part of the shared shell
             // on every screen, and the dialog is closed in the served markup so
             // it stays out of the way without JavaScript (design D1, D2).
@@ -1018,6 +1058,30 @@ mod tests {
             "color-scheme: light",
         ] {
             assert!(css.contains(marker), "app.css carries `{marker}`: {css}");
+        }
+
+        // The client carries the plain Files copy rather than the old
+        // implementation wording (spec: `web-ui`, "Files screen introduces the
+        // index in plain language").
+        let (status, script) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{script}");
+        for marker in ["Every file in your memory.", "No memory files yet."] {
+            assert!(script.contains(marker), "app.js carries `{marker}`");
+        }
+        assert!(
+            !script.contains("whether or not it has recorded changes"),
+            "the old technical Files copy is gone"
+        );
+        // The client wires the shortcuts and the overlay (spec: `web-ui`,
+        // "Keyboard shortcuts drive the viewer" / "Shortcuts help overlay").
+        for marker in [
+            r#"getElementById("shortcuts")"#,
+            "openShortcuts",
+            "moveRowCursor",
+            "focusCurrentFilter",
+            "currentCopyButton",
+        ] {
+            assert!(script.contains(marker), "app.js carries `{marker}`");
         }
     }
 
