@@ -1195,10 +1195,11 @@ function renderChangesFeed() {
   restoreRowFocus();
 }
 
-// One feed row: time, path, and the right cluster of cause, `+N -M`, and the
-// recorded version. A recorded change links to its version; a `new` entry has
-// no version, so it shows `—` and opens the file's current content (design
-// D2). It is a real link to the Reader; the `▸` marker is decorative CSS.
+// One feed row: time, the path with the file's current description under it
+// when it has one, and the right cluster of cause, `+N -M`, and the recorded
+// version. A recorded change links to its version; a `new` entry has no
+// version, so it shows `—` and opens the file's current content (design D2).
+// It is a real link to the Reader; the `▸` marker is decorative CSS.
 function changeRow(change) {
   var row = link(
     readerAddress(change.path, change.seq, "changes"),
@@ -1206,7 +1207,14 @@ function changeRow(change) {
     "row change-row"
   );
   row.appendChild(element("span", "when", change.recorded_at.slice(11, 19)));
-  row.appendChild(element("span", "file", change.path));
+  // The path, with the file's current description under it when it has one
+  // (spec: Main page shows the changes feed newest first; design D3).
+  var file = element("span", "file");
+  file.appendChild(element("span", "path", change.path));
+  if (change.description) {
+    file.appendChild(element("span", "desc", change.description));
+  }
+  row.appendChild(file);
   var meta = element("span", "meta");
   meta.appendChild(element("span", "cause", change.cause));
   var size = element("span", "size");

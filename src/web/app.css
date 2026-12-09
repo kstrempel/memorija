@@ -530,6 +530,23 @@ h2 {
   border-left: 0.38em solid var(--muted);
 }
 .row.change-row { grid-template-columns: 1rem 5.2rem minmax(0, 1fr) auto; }
+/* The Changes feed shows the file's current description under its path, the
+   same muted second line the Files screen uses (spec: Main page shows the
+   changes feed newest first; design D3). */
+.row.change-row .file { display: flex; flex-direction: column; min-width: 0; }
+.row.change-row .file .path {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.change-row .file .desc {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* A Files entry: the `▸` disclosure is a sibling of the row link, so the row
    is a two-column grid (path + description, then the metadata) inside a
    wrapper (spec: Files screen unfolds a file's description history). */

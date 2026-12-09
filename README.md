@@ -181,8 +181,9 @@ file opens the Reader, which has its own address and a back link to where it was
 opened from.
 
 - **Changes** (`/`) lists changes newest first, grouped by day: time, file
-  path, cause, `+N -M`, and the version. A memory file with no version record
-  appears as a `new` entry dated from the filesystem and showing no version;
+  path, the file's description (muted, under the path) when it has one, cause,
+  `+N -M`, and the version. A memory file with no version record appears as a
+  `new` entry dated from the filesystem and showing no version or description;
   selecting it opens the file's current content. Filter by timespan (`24h`
   default, `7d`, `all`) and by path; both are carried in the address, so a
   reload or bookmark keeps them. Selecting a recorded change opens the Reader

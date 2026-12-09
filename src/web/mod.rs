@@ -359,6 +359,10 @@ struct FeedEntry {
     added: usize,
     removed: usize,
     seq: Option<u64>,
+    /// The file's current description, when it has one (design D1). Every row
+    /// for a file shows the same, current value — the one the Files screen
+    /// shows — and a `new` entry (a file with no record) carries `null`.
+    description: Option<String>,
 }
 
 /// One memory file in the all-files index (design D4): its path, line count,
@@ -460,6 +464,9 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             added: change.added,
             removed: change.removed,
             seq: Some(change.seq),
+            // The description in effect at the latest version, already gathered
+            // for the Files index, so the feed and the index agree (design D1).
+            description: descriptions.get(change.path.as_str()).cloned().flatten(),
         })
         .collect();
 
@@ -497,6 +504,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
                 added: lines.unwrap_or(0),
                 removed: 0,
                 seq: None,
+                // A file with no record carries no description.
+                description: None,
             });
         }
         files.push(FileEntry {
@@ -1294,6 +1303,64 @@ mod tests {
         assert_eq!(changes[1]["path"], "recorded.md", "{json}");
         assert_eq!(changes[1]["seq"], 1, "{json}");
         assert_eq!(changes[1]["cause"], "create", "{json}");
+        // Neither the recorded file nor the unrecorded one carries a
+        // description here (task 1.2).
+        assert_eq!(
+            changes[0]["description"],
+            serde_json::Value::Null,
+            "an unrecorded file has no description: {json}"
+        );
+        assert_eq!(
+            changes[1]["description"],
+            serde_json::Value::Null,
+            "an undescribed file has no description: {json}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_changes_carries_the_files_current_description() {
+        let home = temp_dir("web-changes-descriptions");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.md"), "one\n").unwrap();
+        // Records written directly, the second changing the description, so the
+        // latest (newest-first) value is unambiguous.
+        let store = crate::versions::store_dir(&root);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(
+            store.join(format!("{}.jsonl", crate::versions::encode_key("notes.md"))),
+            concat!(
+                r#"{"path":"notes.md","seq":1,"content":"one\n","cause":"create","recorded_at":"2027-01-01T10:00:00Z","description":"What notes.md is"}"#,
+                "\n",
+                r#"{"path":"notes.md","seq":2,"content":"one\n","cause":"describe","recorded_at":"2027-01-05T12:30:00Z","description":"What notes.md really is"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        seed_store(
+            &root,
+            &[("plain.md", 1, "p\n", "create", "2027-01-02T09:00:00Z")],
+        );
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let changes = json["changes"].as_array().expect("a changes array");
+        let notes: Vec<&serde_json::Value> = changes
+            .iter()
+            .filter(|change| change["path"] == "notes.md")
+            .collect();
+        assert_eq!(notes.len(), 2, "both recorded versions: {json}");
+        // Every row for the file shows the same, current description.
+        for row in &notes {
+            assert_eq!(row["description"], "What notes.md really is", "{json}");
+        }
+        let plain = changes
+            .iter()
+            .find(|change| change["path"] == "plain.md")
+            .unwrap();
+        assert_eq!(plain["description"], serde_json::Value::Null, "{json}");
     }
 
     #[test]
@@ -1962,6 +2029,9 @@ mod tests {
             "/api/descriptions?path=",
             "description_changes",
             "twisty",
+            // The Changes feed shows the file's current description under its
+            // path too (task 2.1).
+            "change.description",
         ] {
             assert!(js.contains(marker), "app.js carries `{marker}`");
         }
@@ -1972,7 +2042,14 @@ mod tests {
 
         let (status, css) = http_get(port, "/app.css");
         assert_eq!(status, 200, "{css}");
-        for marker in [".twisty", ".twisty.static", ".history", ".row-wrap"] {
+        for marker in [
+            ".twisty",
+            ".twisty.static",
+            ".history",
+            ".row-wrap",
+            // The change row's description line (task 2.2).
+            ".row.change-row .file .desc",
+        ] {
             assert!(css.contains(marker), "app.css carries `{marker}`");
         }
     }
