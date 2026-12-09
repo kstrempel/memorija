@@ -31,8 +31,9 @@ back up or edit by hand.
   screens: a live Changes feed grouped by file, a Files index with per-file
   metadata and descriptions, and a Reader that can show any recorded version.
   A `▸` control on either list unfolds a file's version timeline. It renders
-  markdown, including Mermaid diagrams, updates itself, and lets you copy the
-  raw markdown of the shown file or version to the clipboard.
+  markdown, including Mermaid diagrams, updates itself, lets you copy the
+  raw markdown of the shown file or version to the clipboard, and gives the
+  browser tab a `~/` mark of its own.
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -149,6 +150,10 @@ The viewer offers no way to modify memories — it only reads the memory root
 and the version store, and never creates or seeds either. It uses a monospace,
 square-edged terminal layout.
 
+The browser tab carries the viewer's `~/` mark: an SVG icon with a small PNG
+fallback for browsers that do not render SVG favicons, both served from the
+viewer's own origin, so the tab is easy to pick out among others.
+
 A handful of keyboard shortcuts work on any screen, ignored while you are typing
 in a field: `/` focuses the path filter on the Changes and Files screens and
 `Escape` releases it; `1`/`2` switch between Changes and Files; `s` opens the
@@ -201,9 +206,12 @@ opened from.
   Reader at its latest version.
 - **Reader** (`/file?path=<file>&version=<n>&from=changes|files`) renders the
   file from markdown in a `:: path` bar with the file's description under the
-  path, the shown line count, and its recorded versions as links, ending in
-  `HEAD` (the current content); a past version is marked as historical with a
-  return to the latest. Without `version`, the current content is shown. Files
+  path in full, the shown line count, and its recorded versions as links, ending
+  in `HEAD` (the current content); a past version is marked as historical with a
+  return to the latest. A file with a long history keeps its first and latest
+  versions and the version on screen, and folds the rest into a control that
+  lists every version, so nothing hides behind a sideways scroll. Without
+  `version`, the current content is shown. Files
   with no recorded versions show just their content. A `Copy markdown` button
   copies the shown content's raw markdown — the exact source, not the rendered
   text — to the clipboard. A
@@ -303,6 +311,13 @@ row grids intact at any window size. The settings dialog is a native `<dialog>`
 opened with `showModal()`, so modality, the focus trap, `Escape` and the
 backdrop come from the platform rather than from script.
 
+The tab icon is `src/web/favicon.svg`, embedded with `include_str!` and served
+at `/favicon.svg`; it is the source of truth for `src/web/favicon.png`, a 32×32
+raster fallback (embedded with `include_bytes!`, served at `/favicon.png` and at
+the browser's default `/favicon.ico`) for browsers that do not render SVG
+favicons. Regenerate the PNG from the SVG after an artwork change — the command
+is in the SVG's own comment — rather than editing it by hand.
+
 Diagrams come from a vendored Mermaid build,
 `src/web/vendor/mermaid.min.js` (version, checksum and MIT licence are in
 [`src/web/vendor/README.md`](src/web/vendor/README.md)), embedded in the binary
@@ -311,12 +326,13 @@ contains a ` ```mermaid ` block, draws each block from the escaped source the
 server sent, and leaves the source in place whenever a diagram cannot be
 drawn. The SVG Mermaid returns is scrubbed before it reaches the page (anchors
 unwrapped, scripts and `on*` attributes dropped), so a diagram cannot navigate
-or run code. One CSP exception exists for that drawing: `style-src` allows
-`'unsafe-inline'`, because Mermaid writes its SVG styling as a `<style>` element
-and style attributes; `script-src` stays `'self'` with no inline script and no
-`'unsafe-eval'`, and nothing is fetched from another origin. A diagram upgrade
-must keep those three properties — the commands that check them are in the
-vendor README.
+or run code. Two CSP exceptions exist: `style-src` allows `'unsafe-inline'`,
+because Mermaid writes its SVG styling as a `<style>` element and style
+attributes, and `img-src` allows the viewer's own origin, because a browser
+governs its favicon fetch with `img-src`; `script-src` stays `'self'` with no
+inline script and no `'unsafe-eval'`, and nothing is fetched from another
+origin. A diagram upgrade must keep those three properties — the commands that
+check them are in the vendor README.
 
 Memory paths are canonical: every path the CLI, the MCP tool, and the web viewer
 report is relative to the memory root with `/` between segments

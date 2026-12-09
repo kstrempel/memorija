@@ -1844,9 +1844,11 @@ function renderReaderData(result) {
   renderDiagrams(body);
 }
 
-// The file bar: identity on the left, the version tabs on the right. HEAD is
-// the current content (no version in the address); every recorded version is
-// a real link, and the shown tab is filled and scrolled into view (design D6).
+// The file bar: the identity block (the `:: path` line and the shown version's
+// description, which wraps in full) above the version row, which has the bar's
+// whole width (design D1, D5). HEAD is the current content (no version in the
+// address); every recorded version is a real link, the shown one is filled, and
+// a long history keeps its ends and collapses the middle (design D2, D3, D6).
 function renderFileBar(slot, data) {
   var bar = element("div", "file-bar");
   var name = element("span", "name");
@@ -1854,8 +1856,8 @@ function renderFileBar(slot, data) {
   nameLine.appendChild(element("span", "sig", "::"));
   nameLine.appendChild(element("span", "path", data.path));
   name.appendChild(nameLine);
-  // The shown version's description sits under the path (spec: Reader shows
-  // the file's description).
+  // The shown version's description sits under the path, in full (spec: Reader
+  // shows the file's description).
   if (data.description) {
     name.appendChild(element("span", "desc", data.description));
   }
@@ -1863,55 +1865,146 @@ function renderFileBar(slot, data) {
 
   var versions = element("div", "versions");
   versions.setAttribute("aria-label", "Recorded versions");
-  var selected = null;
 
   if (data.history && data.history.length > 0) {
-    data.history.forEach(function (entry) {
-      var chip = link(
-        readerAddress(data.path, entry.seq, state.reader.from),
-        "v" + entry.seq,
-        "chip"
-      );
-      chip.title =
-        entry.recorded_at +
-        " · " +
-        entry.cause +
-        " (+" +
-        entry.added +
-        " -" +
-        entry.removed +
-        ")";
-      if (!data.is_current && entry.seq === data.version) {
-        chip.className = "chip selected";
-        chip.setAttribute("aria-current", "true");
-        selected = chip;
-      }
-      versions.appendChild(chip);
-    });
-    var head = link(
-      readerAddress(data.path, null, state.reader.from),
-      "HEAD",
-      "chip"
-    );
-    head.title = "Current content";
-    if (data.is_current) {
-      head.className = "chip selected";
-      head.setAttribute("aria-current", "true");
-      selected = head;
-    }
-    versions.appendChild(head);
+    appendVersionChips(versions, data);
   } else {
-    var badge = element("span", "chip head-badge", "HEAD");
-    versions.appendChild(badge);
+    versions.appendChild(element("span", "chip head-badge", "HEAD"));
   }
 
   bar.appendChild(versions);
   slot.appendChild(bar);
+}
 
-  if (selected) {
-    versions.scrollLeft =
-      selected.offsetLeft - versions.clientWidth / 2 + selected.clientWidth / 2;
+// The recorded versions the bar keeps as chips: the file's first two, its last
+// three, and the version on screen when it is a recorded one (design D2). The
+// rest collapse into the jump control, so a long history stays reachable
+// without sideways scrolling (spec: a long version history stays reachable).
+var VERSIONS_FIRST = 2;
+var VERSIONS_LAST = 3;
+
+function appendVersionChips(versions, data) {
+  var history = data.history;
+  var shown = data.is_current ? null : data.version;
+  var keep = {};
+  function keepSeq(seq) {
+    if (seq !== null && seq !== undefined) {
+      keep[seq] = true;
+    }
   }
+  history.slice(0, VERSIONS_FIRST).forEach(function (entry) {
+    keepSeq(entry.seq);
+  });
+  history.slice(-VERSIONS_LAST).forEach(function (entry) {
+    keepSeq(entry.seq);
+  });
+  keepSeq(shown);
+
+  // A control that hides a single chip is worse than the chip; collapse only
+  // when at least two versions would go behind it (design D2).
+  var collapsed = history.filter(function (entry) {
+    return !keep[entry.seq];
+  });
+  var elide = collapsed.length >= 2;
+  var controlAdded = false;
+
+  history.forEach(function (entry) {
+    if (elide && !keep[entry.seq]) {
+      if (!controlAdded) {
+        versions.appendChild(jumpControl(data));
+        controlAdded = true;
+      }
+      return;
+    }
+    versions.appendChild(versionChip(data, entry));
+  });
+
+  var head = link(
+    readerAddress(data.path, null, state.reader.from),
+    "HEAD",
+    "chip"
+  );
+  head.title = "Current content";
+  if (data.is_current) {
+    head.className = "chip selected";
+    head.setAttribute("aria-current", "true");
+  }
+  versions.appendChild(head);
+}
+
+// One recorded version as a chip, marked when it is the version on screen.
+function versionChip(data, entry) {
+  var chip = link(
+    readerAddress(data.path, entry.seq, state.reader.from),
+    "v" + entry.seq,
+    "chip"
+  );
+  chip.title = versionTitle(entry);
+  if (!data.is_current && entry.seq === data.version) {
+    chip.className = "chip selected";
+    chip.setAttribute("aria-current", "true");
+  }
+  return chip;
+}
+
+function versionTitle(entry) {
+  return (
+    entry.recorded_at +
+    " · " +
+    entry.cause +
+    " (+" +
+    entry.added +
+    " -" +
+    entry.removed +
+    ")"
+  );
+}
+
+// The collapse control (design D3, D4): a native disclosure whose summary reads
+// the file's version count and whose panel lists every recorded version plus
+// HEAD as the Reader's own links, so a collapsed version stays bookmarkable and
+// middle-clickable. The panel is bounded and scrolls on its own, so a long
+// history never grows the bar.
+function jumpControl(data) {
+  var details = document.createElement("details");
+  details.className = "versions-jump";
+  var summary = document.createElement("summary");
+  summary.className = "chip";
+  summary.textContent =
+    data.history.length +
+    (data.history.length === 1 ? " version" : " versions");
+  summary.title = "All recorded versions";
+  details.appendChild(summary);
+
+  var panel = element("div", "versions-panel");
+  data.history.forEach(function (entry) {
+    panel.appendChild(versionLink(data, entry.seq));
+  });
+  panel.appendChild(versionLink(data, null));
+  details.appendChild(panel);
+  return details;
+}
+
+// A panel entry: the same address a chip uses, so a version in the collapsed
+// middle stays a real link. `seq` null is HEAD, the current content.
+function versionLink(data, seq) {
+  var entry = null;
+  if (seq !== null) {
+    entry = data.history.filter(function (candidate) {
+      return candidate.seq === seq;
+    })[0];
+  }
+  var item = link(
+    readerAddress(data.path, seq, state.reader.from),
+    seq === null ? "HEAD" : "v" + seq,
+    "version-link"
+  );
+  item.title = entry ? versionTitle(entry) : "Current content";
+  if (seq === null ? data.is_current : !data.is_current && seq === data.version) {
+    item.className = "version-link selected";
+    item.setAttribute("aria-current", "true");
+  }
+  return item;
 }
 
 function renderNotFound(target) {

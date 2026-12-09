@@ -912,12 +912,19 @@ The viewer SHALL derive a file's timeline from the changes feed it already holds
 
 ### Requirement: Reader shows the file's description
 
-The Reader SHALL show the shown file's description under its path, when the file has one.
+The Reader SHALL show the shown file's description under its path, in full, when
+the file has one.
 
 #### Scenario: Reader header carries the description
 
 - **WHEN** the Reader opens a file whose latest version carries a description
 - **THEN** the description is shown under the path in the Reader's header
+
+#### Scenario: A long description is readable in full
+
+- **WHEN** the file's description is longer than the bar is wide
+- **THEN** the whole description is readable under the path, wrapping rather than
+  ending in an ellipsis
 
 ### Requirement: Descriptions keep the viewer read-only
 
@@ -932,3 +939,104 @@ Showing a description and unfolding its history SHALL NOT create, change, or del
 
 - **WHEN** the page that offers the description controls is requested
 - **THEN** its Content-Security-Policy is unchanged from the rest of the viewer
+
+### Requirement: Viewer declares a tab icon
+
+Every screen's document SHALL declare a tab icon served from the viewer's own
+origin, so the browser tab shows a memorija mark rather than a blank page glyph.
+The declaration SHALL appear on every screen address the viewer serves,
+including the not-found screen, and SHALL reference no origin other than the
+viewer's own.
+
+#### Scenario: The shell declares an icon
+
+- **WHEN** any screen address is requested
+- **THEN** the served document declares a tab icon whose address is on the
+  viewer's own origin
+
+#### Scenario: The icon comes from the viewer's origin
+
+- **WHEN** the browser requests the declared icon
+- **THEN** the viewer serves the icon bytes with an image content type, and the
+  page requests nothing from another host
+
+#### Scenario: The icon needs no network access
+
+- **WHEN** the machine has no network access and a screen is opened
+- **THEN** the tab icon is served and shown as usual
+
+#### Scenario: A browser without SVG icon support still shows a mark
+
+- **WHEN** the browser does not render an SVG favicon
+- **THEN** the viewer offers a raster icon it can render instead, so the tab
+  still carries a mark
+
+### Requirement: The default icon address returns the icon
+
+A request for the browser's default icon address (`/favicon.ico`) SHALL return
+the icon as an image, never the viewer's HTML shell.
+
+#### Scenario: Default icon probe
+
+- **WHEN** a browser requests `/favicon.ico` on its own, without reading the
+  shell's declaration
+- **THEN** the response is the icon with an image content type, not the viewer's
+  HTML document
+
+### Requirement: The tab icon keeps the script policy strict
+
+Serving the tab icon SHALL NOT widen the viewer's script policy: the
+Content-Security-Policy SHALL permit images from the viewer's own origin only,
+SHALL keep script to the viewer's own origin, and SHALL continue to forbid inline
+script, inline event handlers, and any third-party source.
+
+#### Scenario: The policy permits same-origin images only
+
+- **WHEN** any screen address is requested
+- **THEN** its policy allows images from the viewer's own origin and no other
+  source, while script stays same-origin and inline-free
+
+### Requirement: The tab icon keeps the viewer read-only
+
+Requesting the tab icon SHALL NOT create, change, or delete any memory file or
+version record.
+
+#### Scenario: No memory is changed
+
+- **WHEN** the browser requests the tab icon
+- **THEN** no memory file or version record is created, changed, or deleted
+
+### Requirement: A long version history stays reachable
+
+The Reader's version navigation SHALL keep a file's first recorded versions, its
+latest versions, and the version on screen visible, and SHALL offer every
+recorded version — including those it does not show as a chip — through a control
+in the bar. Reaching a version SHALL NOT require horizontal scrolling.
+
+#### Scenario: The ends and the shown version stay visible
+
+- **WHEN** a file has more recorded versions than the bar can show
+- **THEN** its first versions, its latest versions, and the version on screen are
+  shown as chips
+
+#### Scenario: The collapsed versions are reachable
+
+- **WHEN** the user opens the version control
+- **THEN** every recorded version is offered, and choosing one shows it in the
+  Reader
+
+#### Scenario: A shown version in the collapsed range is pulled out
+
+- **WHEN** the Reader shows a recorded version that the elision would hide
+- **THEN** that version is shown as a chip and marked as the version on screen
+
+#### Scenario: A short history is shown whole
+
+- **WHEN** every recorded version fits in the bar
+- **THEN** they are all shown as chips and no collapse control is offered
+
+#### Scenario: No sideways scrolling
+
+- **WHEN** a file has a long recorded history
+- **THEN** the visible chips and the collapse control fit the bar's width without
+  horizontal scrolling

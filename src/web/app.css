@@ -747,10 +747,14 @@ h2 {
 }
 .back:hover { text-decoration: underline; }
 
+/* The file bar: the identity block above the version row, so the description has
+   the bar's whole width to wrap into and the versions get a full-width row of
+   their own (design D1). */
 .file-bar {
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.35rem;
   border: 1px solid var(--rule);
   background: var(--panel);
   padding: 0.42rem 0.75rem;
@@ -761,7 +765,6 @@ h2 {
   flex-direction: column;
   gap: 0.1rem;
   min-width: 0;
-  flex: 1 1 auto;
   font-size: 0.85rem;
 }
 .file-bar .name .name-line {
@@ -776,25 +779,61 @@ h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The shown version's description wraps in full instead of ending in an ellipsis
+   (spec: Reader shows the file's description); the path keeps its single line. */
 .file-bar .name .desc {
   color: var(--muted);
   font-size: 0.78rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
+/* The version row: every visible chip wraps rather than scrolling sideways, so a
+   long history never hides a chip off-screen (design D6). It is the positioning
+   context for the collapse control's panel (design D4). */
 .versions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.25rem;
-  flex: 0 1 auto;
-  max-width: 65%;
-  overflow-x: auto;
   padding: 0.1rem 0;
   position: relative;
-  scrollbar-width: thin;
 }
 .versions .chip { flex: 0 0 auto; font-size: 0.75rem; padding: 0.1rem 0.4rem; }
+
+/* The collapse control for a long history (design D3, D4): a native disclosure
+   whose summary is a chip. The panel is absolutely positioned under the chip row
+   so opening it never reflows the bar or the file content, and it scrolls on its
+   own so a long history cannot grow the bar. */
+.versions-jump { flex: 0 0 auto; }
+.versions-jump > summary { list-style: none; }
+.versions-jump > summary::-webkit-details-marker { display: none; }
+.versions-jump > summary::after { content: " ▾"; }
+.versions-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  max-height: 15rem;
+  overflow: auto;
+  padding: 0.45rem;
+  background: var(--panel-alt);
+  border: 1px solid var(--rule-strong);
+}
+.versions-panel .version-link {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  padding: 0.1rem 0.4rem;
+  border: 1px solid var(--rule);
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.versions-panel .version-link:hover { border-color: var(--rule-strong); color: var(--ink); }
+.versions-panel .version-link.selected { border-color: var(--accent); color: var(--accent); }
 
 .past-version {
   display: flex;
@@ -950,8 +989,6 @@ h2 {
   .row.file-row .meta { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; gap: 0.35rem 0.9rem; }
   .timeline { padding-left: 1.5rem; }
 
-  .file-bar { flex-wrap: wrap; }
-  .file-bar .versions { max-width: 100%; width: 100%; margin-left: 0; }
   .file-body { padding: 0.85rem; }
   .diagram { padding: 0.5rem; }
   .file-body table { table-layout: fixed; width: 100%; }
