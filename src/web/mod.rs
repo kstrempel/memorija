@@ -79,7 +79,6 @@ pub fn app(root: PathBuf) -> Router {
         .route("/api/changes", get(api_changes))
         .route("/api/files", get(api_files))
         .route("/api/file", get(api_file))
-        .route("/api/descriptions", get(api_descriptions))
         .route("/api/events", get(api_events))
         .fallback(fallback)
         .with_state(WebState {
@@ -363,6 +362,13 @@ struct FeedEntry {
     /// for a file shows the same, current value — the one the Files screen
     /// shows — and a `new` entry (a file with no record) carries `null`.
     description: Option<String>,
+    /// The description in effect at this version, when the file has one (design
+    /// D2): the per-version value the unfolded timeline shows, distinct from
+    /// the file's current `description` above.
+    version_description: Option<String>,
+    /// Whether this version changed the file's description (design D2), so a
+    /// timeline row shows the description only where it moved.
+    description_changed: bool,
 }
 
 /// One memory file in the all-files index (design D4): its path, line count,
@@ -379,9 +385,6 @@ struct FileEntry {
     created: Option<String>,
     /// The file's current description, when it has one.
     description: Option<String>,
-    /// How many recorded versions changed the description (the initial set
-    /// counts), so the screen knows whether there is a history to unfold.
-    description_changes: u64,
 }
 
 #[derive(Serialize)]
@@ -429,11 +432,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     // The smallest sequence per path is the file's first recorded version.
     let mut earliest: std::collections::HashMap<&str, (u64, &str)> =
         std::collections::HashMap::new();
-    // The description in effect at the latest version, and how many versions
-    // changed it (the initial set counts), both keyed by path.
+    // The description in effect at the latest version, keyed by path.
     let mut descriptions: std::collections::HashMap<&str, Option<String>> =
-        std::collections::HashMap::new();
-    let mut description_changes: std::collections::HashMap<&str, u64> =
         std::collections::HashMap::new();
     for change in changes {
         latest
@@ -450,9 +450,6 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
         descriptions
             .entry(change.path.as_str())
             .or_insert_with(|| change.description.clone());
-        if change.description_changed {
-            *description_changes.entry(change.path.as_str()).or_insert(0) += 1;
-        }
     }
 
     let mut feed: Vec<FeedEntry> = changes
@@ -467,6 +464,10 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             // The description in effect at the latest version, already gathered
             // for the Files index, so the feed and the index agree (design D1).
             description: descriptions.get(change.path.as_str()).cloned().flatten(),
+            // The record's own description and whether it moved, for the
+            // unfolded timeline (design D2).
+            version_description: change.description.clone(),
+            description_changed: change.description_changed,
         })
         .collect();
 
@@ -506,6 +507,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
                 seq: None,
                 // A file with no record carries no description.
                 description: None,
+                version_description: None,
+                description_changed: false,
             });
         }
         files.push(FileEntry {
@@ -514,7 +517,6 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             last_changed: latest_entry.map(|(_, at)| (*at).to_string()),
             created,
             description: descriptions.get(path.as_str()).cloned().flatten(),
-            description_changes: description_changes.get(path.as_str()).copied().unwrap_or(0),
             path,
         });
     }
@@ -779,106 +781,6 @@ async fn api_file(
     ))
 }
 
-#[derive(Deserialize)]
-struct DescriptionQuery {
-    path: String,
-}
-
-#[derive(Serialize)]
-struct DescriptionsResponse {
-    /// The path as the page addresses it.
-    path: String,
-    /// The versions where the description changed, newest first.
-    changes: Vec<DescriptionEntry>,
-}
-
-/// One description change (spec: `web-ui`, "Files screen unfolds a file's
-/// description history"): the version it accompanied and the description in
-/// effect after it.
-#[derive(Serialize)]
-struct DescriptionEntry {
-    seq: u64,
-    recorded_at: String,
-    cause: String,
-    description: String,
-}
-
-/// `GET /api/descriptions?path=…`: the versions where a file's description
-/// changed, newest first. Resolved through the same `paths::resolve` sandbox
-/// as the rendered content. The Files screen fetches this lazily, so the
-/// all-files index stays free of per-file description history (design:
-/// "Description history loads only when unfolded").
-async fn api_descriptions(
-    State(state): State<WebState>,
-    Query(query): Query<DescriptionQuery>,
-) -> ApiResult<DescriptionsResponse> {
-    let target = match crate::paths::resolve(&state.root, &query.path) {
-        Ok(target) => target,
-        Err(message) => return Err(api_error(StatusCode::BAD_REQUEST, message)),
-    };
-    if target.is_root {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            format!(
-                "The path {} is the memory root itself; pick a memory file",
-                query.path
-            ),
-        ));
-    }
-    let meta = match std::fs::symlink_metadata(&target.path) {
-        Ok(meta) => meta,
-        Err(_) => {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                format!("The path {} does not exist", query.path),
-            ));
-        }
-    };
-    if meta.is_dir() {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            format!("The path {} is a directory; pick a memory file", query.path),
-        ));
-    }
-    let rel = crate::ops::rel_key(&state.root, &target)
-        .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
-    let store = crate::versions::store_dir(&state.root);
-    let records = crate::versions::read(&store, &rel)
-        .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
-    Ok((
-        StatusCode::OK,
-        Json(DescriptionsResponse {
-            path: rel,
-            changes: description_history(&records),
-        }),
-    ))
-}
-
-/// The versions where a file's description changed, newest first, each with
-/// the description in effect after it. A version that left the description
-/// unchanged is skipped, so the list reads as the file's descriptions over
-/// time rather than every edit.
-fn description_history(records: &[crate::versions::Record]) -> Vec<DescriptionEntry> {
-    let mut out = Vec::new();
-    let mut previous: Option<&str> = None;
-    for record in records {
-        let current = record.description.as_deref();
-        if let Some(description) = current
-            && current != previous
-        {
-            out.push(DescriptionEntry {
-                seq: record.seq,
-                recorded_at: record.recorded_at.clone(),
-                cause: record.cause.clone(),
-                description: description.to_string(),
-            });
-        }
-        previous = current;
-    }
-    out.reverse();
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,7 +914,7 @@ mod tests {
             );
             for key in [
                 ">/<", ">1<", ">2<", ">c<", ">&darr;<", ">&uarr;<", ">&larr;<", ">&rarr;<", ">s<",
-                ">?<",
+                ">?<", ">Space<",
             ] {
                 assert!(
                     body.contains(key),
@@ -1304,7 +1206,7 @@ mod tests {
         assert_eq!(changes[1]["seq"], 1, "{json}");
         assert_eq!(changes[1]["cause"], "create", "{json}");
         // Neither the recorded file nor the unrecorded one carries a
-        // description here (task 1.2).
+        // description here.
         assert_eq!(
             changes[0]["description"],
             serde_json::Value::Null,
@@ -1356,11 +1258,37 @@ mod tests {
         for row in &notes {
             assert_eq!(row["description"], "What notes.md really is", "{json}");
         }
+        // Each row also carries its own version's description and the flag
+        // that it moved (task 1.1).
+        let first = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 1)
+            .unwrap();
+        let second = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 2)
+            .unwrap();
+        assert_eq!(
+            first["version_description"], "What notes.md is",
+            "the first version's own description: {json}"
+        );
+        assert_eq!(
+            second["version_description"], "What notes.md really is",
+            "the second version's own description: {json}"
+        );
+        assert_eq!(first["description_changed"], true, "{json}");
+        assert_eq!(second["description_changed"], true, "{json}");
         let plain = changes
             .iter()
             .find(|change| change["path"] == "plain.md")
             .unwrap();
         assert_eq!(plain["description"], serde_json::Value::Null, "{json}");
+        assert_eq!(
+            plain["version_description"],
+            serde_json::Value::Null,
+            "{json}"
+        );
+        assert_eq!(plain["description_changed"], false, "{json}");
     }
 
     #[test]
@@ -1937,7 +1865,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn api_files_carries_the_latest_description_and_change_count() {
+    async fn api_files_carries_the_latest_description() {
         let home = temp_dir("web-files-descriptions");
         let root = root::root_in(&home);
         std::fs::create_dir_all(&root).unwrap();
@@ -1968,46 +1896,29 @@ mod tests {
             .find(|file| file["path"] == "notes.md")
             .unwrap();
         assert_eq!(notes["description"], "What notes.md really is", "{json}");
-        assert_eq!(notes["description_changes"], 2, "set then changed: {json}");
         let plain = files
             .iter()
             .find(|file| file["path"] == "plain.md")
             .unwrap();
         assert_eq!(plain["description"], serde_json::Value::Null, "{json}");
-        assert_eq!(plain["description_changes"], 0, "{json}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn api_descriptions_returns_changes_newest_first() {
-        let home = temp_dir("web-descriptions");
+    async fn api_descriptions_is_gone() {
+        let home = temp_dir("web-descriptions-gone");
         let root = root::root_in(&home);
         root::ensure(&root).unwrap();
         let mut create = memory_args("create", "/memories/notes.md", "one\n");
         create.description = Some("first".to_string());
         crate::ops::run(&root, &create).unwrap();
-        // An edit that inherits the description: not a description change.
-        let mut edit = memory_args("str_replace", "/memories/notes.md", "");
-        edit.old_str = Some("one".to_string());
-        edit.new_str = Some("two".to_string());
-        crate::ops::run(&root, &edit).unwrap();
-        let mut describe = memory_args("describe", "/memories/notes.md", "");
-        describe.description = Some("second".to_string());
-        crate::ops::run(&root, &describe).unwrap();
         let content_before = std::fs::read_to_string(root.join("notes.md")).unwrap();
         let port = spawn_app(root.clone()).await;
 
+        // The endpoint is removed; the fallback answers with a JSON 404, and
+        // no memory file is touched.
         let (status, body) = http_get(port, "/api/descriptions?path=notes.md");
-        assert_eq!(status, 200, "{body}");
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let changes = json["changes"].as_array().unwrap();
-        assert_eq!(changes.len(), 2, "only the description changes: {json}");
-        assert_eq!(changes[0]["description"], "second", "newest first: {json}");
-        assert_eq!(changes[0]["seq"], 3, "{json}");
-        assert_eq!(changes[1]["description"], "first", "{json}");
-        assert_eq!(changes[1]["seq"], 1, "{json}");
-
-        // The viewer is read-only: fetching a description history writes
-        // nothing.
+        assert_eq!(status, 404, "{body}");
+        assert!(body.contains(r#""error""#), "an error object: {body}");
         assert_eq!(
             std::fs::read_to_string(root.join("notes.md")).unwrap(),
             content_before
@@ -2015,61 +1926,52 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn served_assets_carry_the_description_controls() {
-        let root = root::root_in(&temp_dir("web-description-assets"));
+    async fn served_assets_carry_the_unified_timeline_controls() {
+        let root = root::root_in(&temp_dir("web-timeline-assets"));
         let port = spawn_app(root).await;
 
         let (status, js) = http_get(port, "/app.js");
         assert_eq!(status, 200, "{js}");
         for marker in [
             "function fileEntry",
-            "function toggleHistory",
-            "function loadHistory",
-            "function renderHistory",
-            "/api/descriptions?path=",
-            "description_changes",
+            "function changeGroup",
+            "function renderTimeline",
+            "function toggleTimeline",
+            "function fileTimeline",
             "twisty",
-            // The Changes feed shows the file's current description under its
-            // path too (task 2.1).
-            "change.description",
+            "group-row",
+            "version_description",
+            "description_changed",
+            // The disclosure is active for any recorded version (task 6.1).
+            "latest_version !== null",
+            // Space toggles the selected row's timeline (task 8.1).
+            "function toggleFocusedRow",
         ] {
             assert!(js.contains(marker), "app.js carries `{marker}`");
         }
-        assert!(
-            !js.contains("function fileRow"),
-            "the old decorative-only row builder is replaced"
-        );
+        for gone in [
+            "function loadHistory",
+            "/api/descriptions?path=",
+            "description_changes",
+        ] {
+            assert!(!js.contains(gone), "app.js drops `{gone}`");
+        }
 
         let (status, css) = http_get(port, "/app.css");
         assert_eq!(status, 200, "{css}");
         for marker in [
             ".twisty",
             ".twisty.static",
-            ".history",
             ".row-wrap",
-            // The change row's description line (task 2.2).
-            ".row.change-row .file .desc",
+            ".row.group-row",
+            ".timeline",
+            ".timeline .tl-row",
         ] {
             assert!(css.contains(marker), "app.css carries `{marker}`");
         }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn api_descriptions_refuses_escaping_and_missing_paths() {
-        let home = temp_dir("web-descriptions-refuse");
-        let root = root::root_in(&home);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(home.join("secrets.txt"), "classified\n").unwrap();
-        let port = spawn_app(root).await;
-
-        let (status, body) = http_get(port, "/api/descriptions?path=../secrets.txt");
-        assert_ne!(status, 200, "{body}");
-        assert!(body.contains("outside the memory root"), "{body}");
-        assert!(!body.contains("classified"), "{body}");
-
-        let (status, body) = http_get(port, "/api/descriptions?path=gone.md");
-        assert_eq!(status, 404, "{body}");
-        assert!(body.contains("gone.md"), "{body}");
+        for gone in [".row.change-row", ".history"] {
+            assert!(!css.contains(gone), "app.css drops `{gone}`");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

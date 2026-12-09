@@ -28,8 +28,9 @@ back up or edit by hand.
 - **Sandboxed paths** — every path is resolved inside the memory root;
   `..` traversal and symlinks that lead outside are refused.
 - **Web viewer** — `memorija web` opens a local, read-only viewer with three
-  screens: a live Changes feed, a Files index with per-file metadata and
-  descriptions, and a Reader that can show any recorded version. It renders
+  screens: a live Changes feed grouped by file, a Files index with per-file
+  metadata and descriptions, and a Reader that can show any recorded version.
+  A `▸` control on either list unfolds a file's version timeline. It renders
   markdown, including Mermaid diagrams, updates itself, and lets you copy the
   raw markdown of the shown file or version to the clipboard.
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
@@ -152,7 +153,8 @@ A handful of keyboard shortcuts work on any screen, ignored while you are typing
 in a field: `/` focuses the path filter on the Changes and Files screens and
 `Escape` releases it; `1`/`2` switch between Changes and Files; `s` opens the
 settings dialog; the arrow keys move through the rows of a list and out of the
-path filter, and Arrow Right opens the selected row; `c` on the Reader copies
+path filter, Arrow Right opens the selected row, and Space unfolds or folds its
+version timeline; `c` on the Reader copies
 the shown version's markdown; and `?` opens a help overlay that lists every
 shortcut, as does the `?` control in the header. Arrow Left, or the Reader's
 back link, returns to the list the file was opened from — with its filter — and
@@ -180,23 +182,23 @@ The header offers two screens, each at its own address; selecting a change or a
 file opens the Reader, which has its own address and a back link to where it was
 opened from.
 
-- **Changes** (`/`) lists changes newest first, grouped by day: time, file
-  path, the file's description (muted, under the path) when it has one, cause,
-  `+N -M`, and the version. A memory file with no version record appears as a
-  `new` entry dated from the filesystem and showing no version or description;
-  selecting it opens the file's current content. Filter by timespan (`24h`
-  default, `7d`, `all`) and by path; both are carried in the address, so a
-  reload or bookmark keeps them. Selecting a recorded change opens the Reader
-  at that recorded version.
+- **Changes** (`/`) lists one row per file, most recently changed first: the
+  time of the file's latest change, its path, its description (muted, under the
+  path) when it has one, and its latest version. A memory
+  file with no version record appears as a `new` entry dated from the
+  filesystem and showing no version or description; selecting it opens the
+  file's current content. Selecting a file opens the Reader at its latest
+  version, and its `▸` control unfolds the file's version timeline (see below).
+  Filter by timespan (`24h` default, `7d`, `all`) and by path; both are carried
+  in the address, so a reload or bookmark keeps them.
 - **Files** (`/files?q=`) lists every memory file in the memory root, grouped
   by directory in path order, with its line count, latest version, one
   timestamp — the time of its last change, or its creation time for a file with
-  no recorded changes — and its description, shown muted under the path. When a
-  file's description changed across versions, a `▸` disclosure control unfolds
-  those versions newest first (version, time, cause, description, the current
-  one marked), fetched only when the control is opened. The intro reads "Every
-  file in your memory." and reports how many files are listed (`N of M` while
-  filtering). Selecting a file opens the Reader at its latest version.
+  no recorded changes — and its description, shown muted under the path. A file
+  with a recorded version carries the same `▸` control as the Changes
+  screen. The intro reads "Every file in your memory." and reports how many
+  files are listed (`N of M` while filtering). Selecting a file opens the
+  Reader at its latest version.
 - **Reader** (`/file?path=<file>&version=<n>&from=changes|files`) renders the
   file from markdown in a `:: path` bar with the file's description under the
   path, the shown line count, and its recorded versions as links, ending in
@@ -209,15 +211,21 @@ opened from.
   diagram in the appearance in effect, and redrawn when you change it; an
   invalid diagram leaves its source visible with a note instead.
 
+The `▸` disclosure on either list unfolds a file's version timeline: newest
+first, each row the version, time, cause, `+N -M`, and the description when
+that version changed it, the latest marked current. Each row links to that
+version in the Reader. The timeline is derived from the change feed the page
+already holds, so unfolding fetches nothing extra.
+
 Old `/?path=<file>` bookmarks still resolve to the same Reader view. An
 unknown address shows a not-found screen with a way back.
 
 The viewer **updates on its own**: the server polls the version store and
 the memory root's top level every second and pushes the feed and file list
 over Server-Sent Events to whichever screen is open. The Changes screen shows
-an "N new changes" indicator when you are scrolled away from the top, and the
-Reader offers an "updated — view vN" link instead of replacing the content
-you are reading.
+an "N files changed" indicator when you are scrolled away from the top, an
+unfolded timeline picks up new versions in place, and the Reader offers an
+"updated — view vN" link instead of replacing the content you are reading.
 
 Requesting a path that does not exist shows a clear not-found screen; paths
 that escape the memory root (by `..` traversal or a symlink pointing outside)
@@ -321,10 +329,10 @@ nor split in two.
 A file's description travels with its version records: `versions` reads the
 optional `description` field, `create`/`str_replace`/`insert` write the passed
 one or inherit the previous version's, and `describe` appends a content-preserving
-version carrying it. The viewer keeps the all-files index cheap by carrying only
-each file's latest description; the full description history comes from
-`GET /api/descriptions?path=…`, resolved through the same `paths::resolve`
-sandbox and fetched only when a file's disclosure control is opened.
+version carrying it. The all-files index carries only each file's latest
+description; the per-version descriptions live on the change feed, and the
+viewer derives a file's version timeline from that feed, so unfolding makes no
+per-file request.
 
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.
