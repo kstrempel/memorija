@@ -34,9 +34,10 @@ back up or edit by hand.
   screens: a live Changes feed grouped by file, a Files index with per-file
   metadata and descriptions, and a Reader that can show any recorded version.
   A `▸` control on either list unfolds a file's version timeline. It renders
-  markdown, including Mermaid diagrams, updates itself, lets you copy the
-  raw markdown of the shown file or version to the clipboard, and gives the
-  browser tab a `~/` mark of its own.
+  markdown, including Mermaid diagrams, shows every time as a label relative to
+  now that keeps ticking while the page is open, lets you copy the raw markdown
+  of the shown file or version to the clipboard, and gives the browser tab a
+  `~/` mark of its own.
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -190,8 +191,8 @@ The header offers two screens, each at its own address; selecting a change or a
 file opens the Reader, which has its own address and a back link to where it was
 opened from.
 
-- **Changes** (`/`) lists one row per file, most recently changed first: the
-  time of the file's latest change, its path, its description (muted, under the
+- **Changes** (`/`) lists one row per file, most recently changed first: how
+  long ago the file last changed, its path, its description (muted, under the
   path) when it has one, and its latest version. A memory
   file with no version record appears as a `new` entry dated from the
   filesystem and showing no version or description; selecting it opens the
@@ -201,9 +202,9 @@ opened from.
   in the address, so a reload or bookmark keeps them.
 - **Files** (`/files?q=`) lists every memory file in the memory root, grouped
   by directory in path order, with its line count, latest version, one
-  timestamp — the time of its last change, or its creation time for a file with
-  no recorded changes — and its description, shown muted under the path. A file
-  with a recorded version carries the same `▸` control as the Changes
+  timestamp — how long ago it last changed, or its creation time for a file
+  with no recorded changes — and its description, shown muted under the path. A
+  file with a recorded version carries the same `▸` control as the Changes
   screen. The intro reads "Every file in your memory." and reports how many
   files are listed (`N of M` while filtering). Selecting a file opens the
   Reader at its latest version.
@@ -223,18 +224,20 @@ opened from.
   invalid diagram leaves its source visible with a note instead.
 
 The `▸` disclosure on either list unfolds a file's version timeline: newest
-first, each row the version, time, cause, `+N -M`, the change's message, and the
-description when that version changed it, the latest marked current. Each row links to that
-version in the Reader. The timeline is derived from the change feed the page
-already holds, so unfolding fetches nothing extra.
+first, each row the version, how long ago, cause, `+N -M`, the change's message,
+and the description when that version changed it, the latest marked current.
+Each row links to that version in the Reader. The timeline is derived from the
+change feed the page already holds, so unfolding fetches nothing extra.
 
 Old `/?path=<file>` bookmarks still resolve to the same Reader view. An
 unknown address shows a not-found screen with a way back.
 
 The viewer **updates on its own**: the server polls the version store and
 the memory root's top level every second and pushes the feed and file list
-over Server-Sent Events to whichever screen is open. The Changes screen shows
-an "N files changed" indicator when you are scrolled away from the top, an
+over Server-Sent Events to whichever screen is open. Times on every screen read
+as labels relative to now and advance on their own as the clock moves, without
+waiting for a change; pointing at one shows the exact time. The Changes screen
+shows an "N files changed" indicator when you are scrolled away from the top, an
 unfolded timeline picks up new versions in place, and the Reader offers an
 "updated — view vN" link instead of replacing the content you are reading.
 
@@ -369,6 +372,15 @@ timestamp by descending `seq` and the Files index reduces each path to its highe
 `seq` (`snapshot`'s `latest` map, the mirror of its `earliest`). The Changes row,
 the Files entry, the timeline's current marker and the Reader therefore agree on
 the version a file is actually at.
+
+Every timestamp the viewer shows is built by one helper in `app.js`
+(`timeNode`): it renders the relative label, keeps the exact stored timestamp on
+the node as `data-at`, and sets the exact time as a tooltip. One 30-second
+`setInterval` rewrites those labels' text in place as the clock moves, rather
+than re-rendering the rows, so scroll position, row focus and an unfolded
+timeline are never disturbed. The wire format is unchanged: `recorded_at` stays
+a UTC ISO string, and the label is computed on the client from the reader's
+clock.
 
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.

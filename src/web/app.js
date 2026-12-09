@@ -1051,6 +1051,75 @@ document.addEventListener("keydown", function (event) {
   }
 });
 
+// ---------------------------------------------------------- relative time --
+
+// A stored `YYYY-MM-DDTHH:MM:SSZ` timestamp as a label relative to `now`: the
+// compact ladder `just now`, `Nm`, `Nh`, `Nd`, `Nw`, `Nmo`, `Ny`, ages floored
+// so a label never claims more time than has passed (design D1). A timestamp
+// ahead of the clock (clock skew, or a file touched with a future time) reads
+// as `just now` rather than a negative age (design D6).
+function relativeTime(iso, now) {
+  var at = Date.parse(iso);
+  if (isNaN(at)) {
+    return "just now";
+  }
+  var seconds = Math.floor(((now === undefined ? Date.now() : now) - at) / 1000);
+  if (seconds < 60) {
+    return "just now";
+  }
+  var minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return minutes + "m ago";
+  }
+  var hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return hours + "h ago";
+  }
+  var days = Math.floor(hours / 24);
+  if (days < 7) {
+    return days + "d ago";
+  }
+  if (days < 30) {
+    return Math.floor(days / 7) + "w ago";
+  }
+  if (days < 365) {
+    return Math.floor(days / 30) + "mo ago";
+  }
+  return Math.floor(days / 365) + "y ago";
+}
+
+// The exact recorded time for a label's tooltip, in the reader's local zone; a
+// value that does not parse falls back to the raw string so nothing disappears
+// (design D4).
+function timeTitle(iso) {
+  var at = new Date(iso);
+  if (isNaN(at.getTime())) {
+    return iso;
+  }
+  return at.toLocaleString();
+}
+
+// A time cell: its label reads relative to now, it carries the exact timestamp
+// for the ticker to recompute from, and its tooltip holds the exact time
+// (design D3, D4). Every timestamp the viewer shows is built through here.
+function timeNode(tag, className, iso) {
+  var node = element(tag, className, relativeTime(iso));
+  node.setAttribute("data-at", iso);
+  node.title = timeTitle(iso);
+  return node;
+}
+
+// Refresh every relative label in place as the clock advances, without
+// rebuilding rows, so scroll position, row focus and an unfolded timeline stay
+// put (design D3). One timer for the page's lifetime drives it (design D5).
+function refreshTimes() {
+  var now = Date.now();
+  var nodes = document.querySelectorAll("[data-at]");
+  for (var i = 0; i < nodes.length; i++) {
+    nodes[i].textContent = relativeTime(nodes[i].getAttribute("data-at"), now);
+  }
+}
+
 // ---------------------------------------------------------------- screens --
 
 // The Changes screen's timespan choices, matching the CLI's common presets
@@ -1274,7 +1343,7 @@ function changeGroup(group) {
     "",
     "row group-row"
   );
-  row.appendChild(element("span", "when", latest.recorded_at.slice(11, 19)));
+  row.appendChild(timeNode("span", "when", latest.recorded_at));
   var file = element("span", "file");
   file.appendChild(element("span", "path", latest.path));
   if (latest.description) {
@@ -1322,13 +1391,7 @@ function renderTimeline(panel, changes, from) {
       version.className = "v current";
     }
     row.appendChild(version);
-    row.appendChild(
-      element(
-        "span",
-        "t",
-        change.recorded_at.slice(0, 10) + " " + change.recorded_at.slice(11, 16)
-      )
-    );
+    row.appendChild(timeNode("span", "t", change.recorded_at));
     row.appendChild(element("span", "c", change.cause));
     var size = element("span", "size");
     size.appendChild(element("span", "added", "+" + change.added));
@@ -1597,13 +1660,7 @@ function fileEntry(file) {
   // record shows when it was created, from the filesystem.
   var stamp = file.last_changed || file.created;
   if (stamp) {
-    meta.appendChild(
-      element(
-        "span",
-        "stamp",
-        stamp.slice(0, 10) + " " + stamp.slice(11, 16)
-      )
-    );
+    meta.appendChild(timeNode("span", "stamp", stamp));
   }
   row.appendChild(meta);
   wrap.appendChild(row);
@@ -2192,6 +2249,11 @@ function markShownVersion(slot, data) {
   target.classList.add("selected");
   target.setAttribute("aria-current", "true");
 }
+
+// One timer for the page's lifetime keeps every relative label current, so a
+// row the reader is watching ages on its own without a change or a reload
+// (design D3, D5).
+setInterval(refreshTimes, 30000);
 
 translateLegacyAddress();
 render();
