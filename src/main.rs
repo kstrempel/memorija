@@ -50,7 +50,12 @@ end `-1` means through the end of the file) or recursively lists a directory; `c
 or overwrites a file (`file_text`); `str_replace` replaces a unique `old_str` with `new_str` \
 (omit `new_str` to delete the matched text); `insert` adds `insert_text` after line \
 `insert_line` (0 = top of file); `delete` removes a file or directory recursively; `rename` \
-moves the target to `new_path`. \
+moves the target to `new_path`; `describe` sets a file's description. \
+DESCRIPTIONS - A file may carry a short `description` of what it is, shown to the user on \
+the Files screen and on directory listings. Set it with `describe` (path + description), or \
+pass `description` on `create`, `str_replace`, or `insert`; a mutation that omits it keeps \
+the file's current description. Descriptions are recorded with versions, so a file's earlier \
+descriptions remain in its history. \
 VERSIONS - Every change to a memory file (`create`, `str_replace`, `insert`, `restore`) is \
 recorded as a numbered version. `history` shows a file's change timeline (version, time, \
 cause, change summary). `view` with `version: N` reads the file's past content as of \

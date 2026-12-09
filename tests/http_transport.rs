@@ -18,10 +18,11 @@ const EXPECTED_SCHEMA: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "command": {
-      "description": "The eight memory commands, serialized as Anthropic's string enum.",
-      "enum": ["view", "create", "str_replace", "insert", "delete", "rename", "history", "restore"],
+      "description": "The nine memory commands, serialized as Anthropic's string enum.",
+      "enum": ["view", "create", "str_replace", "insert", "delete", "rename", "describe", "history", "restore"],
       "type": "string"
     },
+    "description": {"description": "A short description of what the file is, recorded with the version the command writes.", "type": ["string", "null"]},
     "file_text": {"type": ["string", "null"]},
     "insert_line": {"format": "int64", "type": ["integer", "null"]},
     "insert_text": {"type": ["string", "null"]},

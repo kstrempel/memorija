@@ -147,6 +147,9 @@ fn full_session_over_stdio() {
     assert!(description.contains("history"), "{description}");
     assert!(description.contains("restore"), "{description}");
     assert!(description.contains("version"), "{description}");
+    // Description guidance (spec: tool description documents descriptions).
+    assert!(description.contains("describe"), "{description}");
+    assert!(description.contains("description"), "{description}");
     assert_eq!(
         tools[0]["inputSchema"]["required"],
         json!(["command", "path"])
@@ -166,11 +169,13 @@ fn full_session_over_stdio() {
             "insert",
             "delete",
             "rename",
+            "describe",
             "history",
             "restore"
         ]
     );
     assert!(tools[0]["inputSchema"]["properties"]["version"].is_object());
+    assert!(tools[0]["inputSchema"]["properties"]["description"].is_object());
 
     // 3. Create a memory file in a nested directory.
     let (error, text) = client.memory(json!({

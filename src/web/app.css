@@ -529,8 +529,126 @@ h2 {
   border-bottom: 0.28em solid transparent;
   border-left: 0.38em solid var(--muted);
 }
-.row.change-row { grid-template-columns: 1rem 5.2rem minmax(0, 1fr) auto; }
-.row.file-row { grid-template-columns: 1rem minmax(0, 1fr) auto; }
+/* A Changes group: one row per file inside the shared row wrapper, the `▸`
+   disclosure beside the link (spec: Main page shows the changes feed newest
+   first; design D6). Like a Files row it is a grid inside the wrapper, so the
+   decorative row marker is off. */
+.row.group-row {
+  grid-template-columns: 5.2rem minmax(0, 1fr) auto;
+  padding: 0;
+  border-bottom: 0;
+  flex: 1 1 auto;
+}
+.row.group-row::before { content: none; }
+.row.group-row .file { display: flex; flex-direction: column; min-width: 0; }
+.row.group-row .file .path {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.group-row .file .desc {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A Files entry: the `▸` disclosure is a sibling of the row link, so the row
+   is a two-column grid (path + description, then the metadata) inside a
+   wrapper (spec: Files screen unfolds a file's description history). */
+.row.file-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 0;
+  border-bottom: 0;
+  flex: 1 1 auto;
+}
+.row.file-row::before { content: none; }
+
+.entry { border-bottom: 1px solid var(--rule); }
+.entry:last-child { border-bottom: 0; }
+.row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.75rem;
+}
+.row-wrap:hover { background: var(--panel-alt); }
+
+/* The disclosure control: a real button for a file whose description changed
+   across versions, a dimmed static marker otherwise. */
+.twisty {
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.twisty::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 0.28em solid transparent;
+  border-bottom: 0.28em solid transparent;
+  border-left: 0.38em solid currentColor;
+  transition: transform 0.12s;
+}
+.twisty[aria-expanded="true"]::before { transform: rotate(90deg); }
+.twisty.static { cursor: default; color: var(--rule-strong); }
+
+.row.file-row .file { display: flex; flex-direction: column; min-width: 0; }
+.row.file-row .file .path {
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.file-row .file .desc {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The unfolded version timeline, shared by both list screens (spec: a file's
+   disclosure unfolds its version timeline): newest first, the latest version
+   marked current, each row linking to its own version. */
+.timeline {
+  border-top: 1px dashed var(--rule);
+  background: var(--panel-alt);
+  padding: 0.4rem 0.75rem 0.5rem 1.85rem;
+}
+.timeline[hidden] { display: none; }
+.timeline .tl { font-size: 0.78rem; overflow-x: auto; }
+.timeline .tl-row {
+  display: grid;
+  grid-template-columns: 3.5rem 11rem 9ch 8ch minmax(0, 1fr);
+  gap: 0.25rem 0.8rem;
+  align-items: baseline;
+  padding: 0.15rem 0;
+  color: inherit;
+  text-decoration: none;
+}
+.timeline .tl-row:hover { background: var(--panel); }
+.timeline .tl .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+.timeline .tl .v.current { color: var(--accent); }
+.timeline .tl .t {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timeline .tl .c { color: var(--muted); }
+.timeline .tl .size { display: grid; grid-template-columns: 4ch 4ch; gap: 0.3rem; }
+.timeline .tl .size span { text-align: right; }
+.timeline .tl .size .added { color: var(--ok); }
+.timeline .tl .size .removed { color: var(--bad); }
+.timeline .tl .d { color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
 
 .row .when {
   color: var(--muted);
@@ -640,14 +758,27 @@ h2 {
 }
 .file-bar .name {
   display: flex;
-  align-items: baseline;
-  gap: 0.4rem;
+  flex-direction: column;
+  gap: 0.1rem;
   min-width: 0;
   flex: 1 1 auto;
   font-size: 0.85rem;
 }
+.file-bar .name .name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+}
 .file-bar .name .sig { color: var(--accent); flex: 0 0 auto; }
 .file-bar .name .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-bar .name .desc {
+  color: var(--muted);
+  font-size: 0.78rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -813,10 +944,11 @@ h2 {
   .hint { display: none; }
 
   .row { padding: 0.5rem 0.6rem; gap: 0.5rem 0.7rem; }
-  .row.change-row { grid-template-columns: 1rem 5rem minmax(0, 1fr); }
-  .row.change-row .meta { grid-column: 2 / -1; justify-content: flex-start; }
-  .row.file-row { grid-template-columns: 1rem minmax(0, 1fr); }
-  .row.file-row .meta { grid-column: 2 / -1; justify-content: flex-start; flex-wrap: wrap; gap: 0.35rem 0.9rem; }
+  .row.group-row { grid-template-columns: minmax(0, 1fr); }
+  .row.group-row .meta { grid-column: 1 / -1; justify-content: flex-start; }
+  .row.file-row { grid-template-columns: minmax(0, 1fr); }
+  .row.file-row .meta { grid-column: 1 / -1; justify-content: flex-start; flex-wrap: wrap; gap: 0.35rem 0.9rem; }
+  .timeline { padding-left: 1.5rem; }
 
   .file-bar { flex-wrap: wrap; }
   .file-bar .versions { max-width: 100%; width: 100%; margin-left: 0; }

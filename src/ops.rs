@@ -37,6 +37,7 @@ pub fn run_in(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, St
         Command::Insert => insert(store, root, args),
         Command::Delete => delete(root, args),
         Command::Rename => rename(root, args),
+        Command::Describe => describe(store, root, args),
         Command::History => history(store, root, args),
         Command::Restore => restore(store, root, args),
     }
@@ -66,7 +67,7 @@ fn view(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String> 
 
     if meta.is_dir() {
         // `view_range` is ignored for directory listings.
-        return list_dir(&target.path, &args.path);
+        return list_dir(store, root, &target.path, &args.path);
     }
 
     let content = std::fs::read_to_string(&target.path)
@@ -150,22 +151,41 @@ fn view_file(display: &str, content: &str, range: Option<[i64; 2]>) -> Result<St
     Ok(out)
 }
 
-fn list_dir(path: &Path, display: &str) -> Result<String, String> {
+fn list_dir(store: &Path, root: &Path, path: &Path, display: &str) -> Result<String, String> {
     let mut out = format!("Here're the files and directories in {display}:\n");
-    let entries = walk(path, path)?;
+    // The store keys are relative to the memory root; canonicalize it so the
+    // listing root and the key root agree even when the root path itself is a
+    // symlinked temp directory.
+    let key_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let entries = walk(path, path, &key_root)?;
     if entries.is_empty() {
         out.push_str("(empty)\n");
     }
-    for (line_count, relative) in entries {
-        out.push_str(&format!("{line_count}\t{relative}\n"));
+    for (line_count, relative, key) in entries {
+        if relative.ends_with('/') {
+            out.push_str(&format!("{line_count}\t{relative}\n"));
+            continue;
+        }
+        // A file shows its description when it has one, after its line count.
+        match versions::latest_description(store, &key)? {
+            Some(description) => {
+                out.push_str(&format!("{line_count}\t{relative}\t{description}\n"));
+            }
+            None => out.push_str(&format!("{line_count}\t{relative}\n")),
+        }
     }
     Ok(out)
 }
 
-/// Recursively collect `(line_count, display_path)` for every file under
-/// `dir`, with display paths relative to the listing root. Shared with the
-/// CLI inspection layer.
-pub(crate) fn walk(dir: &Path, display_root: &Path) -> Result<Vec<(String, String)>, String> {
+/// Recursively collect `(line_count, display_path, store_key)` for every file
+/// under `dir`. Display paths are relative to `display_root`; store keys are
+/// relative to `key_root` (the memory root), the key a version record is
+/// stored under. Shared with the CLI inspection layer.
+pub(crate) fn walk(
+    dir: &Path,
+    display_root: &Path,
+    key_root: &Path,
+) -> Result<Vec<(String, String, String)>, String> {
     let mut out = Vec::new();
     let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
         .map_err(|e| format!("Error: cannot read directory {}: {e}", dir.display()))?
@@ -179,16 +199,20 @@ pub(crate) fn walk(dir: &Path, display_root: &Path) -> Result<Vec<(String, Strin
             .strip_prefix(display_root)
             .map(paths::key_string)
             .unwrap_or_else(|_| paths::key_string(&entry_path));
+        let key = entry_path
+            .strip_prefix(key_root)
+            .map(paths::key_string)
+            .unwrap_or_else(|_| paths::key_string(&entry_path));
         let meta = std::fs::symlink_metadata(&entry_path)
             .map_err(|e| format!("Error: cannot inspect {}: {e}", entry_path.display()))?;
         if meta.is_dir() {
-            out.push(("-".to_string(), format!("{relative}/")));
-            out.extend(walk(&entry_path, display_root)?);
+            out.push(("-".to_string(), format!("{relative}/"), format!("{key}/")));
+            out.extend(walk(&entry_path, display_root, key_root)?);
         } else {
             let line_count = std::fs::read_to_string(&entry_path)
                 .map(|content| content.lines().count().to_string())
                 .unwrap_or_else(|_| "-".to_string());
-            out.push((line_count, relative));
+            out.push((line_count, relative, key));
         }
     }
     Ok(out)
@@ -209,7 +233,15 @@ fn create(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
         return Err(format!("Error: {} is a directory", args.path));
     }
     write_new_content(&target, &args.path, file_text)?;
-    record_change(store, root, &target, file_text, Command::Create.as_str())?;
+    let description = effective_description(store, root, &target, args.description.as_deref())?;
+    record_change(
+        store,
+        root,
+        &target,
+        file_text,
+        Command::Create.as_str(),
+        description.as_deref(),
+    )?;
     Ok(format!("File created successfully at: {}", args.path))
 }
 
@@ -235,7 +267,15 @@ fn str_replace(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, S
     let updated = content.replacen(old_str, new_str, 1);
     std::fs::write(&target.path, &updated)
         .map_err(|e| format!("Error: cannot write {}: {e}", args.path))?;
-    record_change(store, root, &target, &updated, Command::StrReplace.as_str())?;
+    let description = effective_description(store, root, &target, args.description.as_deref())?;
+    record_change(
+        store,
+        root,
+        &target,
+        &updated,
+        Command::StrReplace.as_str(),
+        description.as_deref(),
+    )?;
     Ok("The memory file has been edited.".to_string())
 }
 
@@ -273,7 +313,15 @@ fn insert(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
     }
     std::fs::write(&target.path, &updated)
         .map_err(|e| format!("Error: cannot write {}: {e}", args.path))?;
-    record_change(store, root, &target, &updated, Command::Insert.as_str())?;
+    let description = effective_description(store, root, &target, args.description.as_deref())?;
+    record_change(
+        store,
+        root,
+        &target,
+        &updated,
+        Command::Insert.as_str(),
+        description.as_deref(),
+    )?;
     Ok(format!("The file {} has been edited.", args.path))
 }
 
@@ -358,6 +406,9 @@ fn history(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
             "v{}\t{}\t{}\t{}\n",
             record.seq, record.recorded_at, record.cause, summary
         ));
+        if let Some(description) = &record.description {
+            out.push_str(&format!("    description: {description}\n"));
+        }
         for line in excerpt {
             out.push_str(&format!("    {line}\n"));
         }
@@ -383,8 +434,48 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
 
     let record = record_at(store, root, &args.path, &target, version)?;
     write_new_content(&target, &args.path, &record.content)?;
-    record_change(store, root, &target, &record.content, "restore")?;
+    record_change(
+        store,
+        root,
+        &target,
+        &record.content,
+        "restore",
+        record.description.as_deref(),
+    )?;
     Ok(format!("Restored {} to version {}", args.path, version))
+}
+
+/// `describe` sets a file's description alone: it appends a version whose
+/// content is the file's current content, so the description can change
+/// without the content changing.
+fn describe(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String> {
+    let description = require(&args.description, "description", Command::Describe)?;
+    let target = paths::resolve(root, &args.path)?;
+    if target.is_root {
+        return Err(format!(
+            "Error: the memory root ({}) cannot be described; pick a memory file",
+            args.path
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&target.path).map_err(|_| missing(&args.path))?;
+    if meta.is_dir() {
+        return Err(format!("Error: The path {} is a directory", args.path));
+    }
+    let content = std::fs::read_to_string(&target.path).map_err(|e| {
+        format!(
+            "Error: The path {} is not a readable text file: {e}",
+            args.path
+        )
+    })?;
+    record_change(
+        store,
+        root,
+        &target,
+        &content,
+        Command::Describe.as_str(),
+        Some(description),
+    )?;
+    Ok(format!("Description set for {}.", args.path))
 }
 
 /// The path of a resolved target relative to the memory root — the key the
@@ -405,16 +496,35 @@ pub(crate) fn rel_key(root: &Path, target: &paths::Target) -> Result<String, Str
         })
 }
 
-/// Append a version record for a successful content change.
+/// Append a version record for a successful content change, carrying the
+/// description in effect.
 fn record_change(
     store: &Path,
     root: &Path,
     target: &paths::Target,
     content: &str,
     cause: &str,
+    description: Option<&str>,
 ) -> Result<(), String> {
     let rel = rel_key(root, target)?;
-    versions::append(store, &rel, content, cause).map(|_| ())
+    versions::append(store, &rel, content, cause, description).map(|_| ())
+}
+
+/// The description a mutation records: the argument when given, else the
+/// file's current description inherited from its latest version.
+fn effective_description(
+    store: &Path,
+    root: &Path,
+    target: &paths::Target,
+    given: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(text) = given {
+        return Ok(Some(text.to_string()));
+    }
+    let rel = rel_key(root, target)?;
+    Ok(versions::read(store, &rel)?
+        .last()
+        .and_then(|record| record.description.clone()))
 }
 
 /// Write new file content through the same path `create` uses: ensure the
@@ -536,6 +646,7 @@ mod tests {
             new_path: None,
             view_range: None,
             version: None,
+            description: None,
         }
     }
 
@@ -678,11 +789,11 @@ mod tests {
         let root = setup("canonical-relative");
         with_file(&root, "projects/alpha/notes.txt", "x\n");
 
-        let walked = walk(&root, &root).unwrap();
+        let walked = walk(&root, &root, &root).unwrap();
         assert!(
             walked
                 .iter()
-                .any(|(lines, path)| path == "projects/alpha/notes.txt" && lines == "1"),
+                .any(|(lines, path, _key)| path == "projects/alpha/notes.txt" && lines == "1"),
             "{walked:?}"
         );
         let target = crate::paths::resolve(&root, "/memories/projects/alpha/notes.txt").unwrap();
@@ -1382,5 +1493,265 @@ mod tests {
         assert!(out.contains("notes.txt"), "{out}");
         assert!(!out.contains("versions"), "{out}");
         assert!(home.join(".memorija/versions").is_dir());
+    }
+
+    // --- descriptions ---
+
+    #[test]
+    fn describe_without_description_names_field() {
+        let root = setup("validate-describe");
+        with_file(&root, "notes.txt", "x\n");
+        let err = run(&root, &args("describe", "/memories/notes.txt")).unwrap_err();
+        assert!(
+            err.contains("description") && err.contains("describe"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn create_sets_and_edits_inherit_the_description() {
+        let root = setup("desc-inherit");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.description = Some("What this file is".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[0].description.as_deref(), Some("What this file is"));
+        assert_eq!(
+            records[1].description.as_deref(),
+            Some("What this file is"),
+            "an edit without a description inherits the current one"
+        );
+    }
+
+    #[test]
+    fn an_edit_overrides_the_description() {
+        let root = setup("desc-override");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.description = Some("old".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        replace_args.description = Some("new".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[1].description.as_deref(), Some("new"));
+    }
+
+    #[test]
+    fn describe_sets_the_description_without_changing_content() {
+        let root = setup("desc-alone");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("body\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut describe_args = args("describe", "/memories/notes.txt");
+        describe_args.description = Some("first description".to_string());
+        run(&root, &describe_args).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "body\n"
+        );
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].cause, "describe");
+        assert_eq!(records[1].content, "body\n", "content unchanged");
+        assert_eq!(records[1].description.as_deref(), Some("first description"));
+
+        let mut describe_args = args("describe", "/memories/notes.txt");
+        describe_args.description = Some("second description".to_string());
+        run(&root, &describe_args).unwrap();
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[2].description.as_deref(),
+            Some("second description")
+        );
+    }
+
+    #[test]
+    fn describe_works_on_a_file_with_no_records() {
+        let root = setup("desc-unrecorded");
+        with_file(&root, "by-hand.txt", "edited outside\n");
+        let mut describe_args = args("describe", "/memories/by-hand.txt");
+        describe_args.description = Some("created out of band".to_string());
+        run(&root, &describe_args).unwrap();
+
+        let records = records_for(&root, "by-hand.txt");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].cause, "describe");
+        assert_eq!(
+            records[0].description.as_deref(),
+            Some("created out of band")
+        );
+    }
+
+    #[test]
+    fn describe_missing_file_errors() {
+        let root = setup("desc-missing");
+        let mut describe_args = args("describe", "/memories/gone.txt");
+        describe_args.description = Some("x".to_string());
+        let err = run(&root, &describe_args).unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    #[test]
+    fn restore_reverts_the_description() {
+        let root = setup("desc-restore");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("v1\n".to_string());
+        create_args.description = Some("first".to_string());
+        run(&root, &create_args).unwrap();
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("v1".to_string());
+        replace_args.new_str = Some("v2".to_string());
+        replace_args.description = Some("second".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let mut restore_args = args("restore", "/memories/notes.txt");
+        restore_args.version = Some(1);
+        run(&root, &restore_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[2].cause, "restore");
+        assert_eq!(
+            records[2].description.as_deref(),
+            Some("first"),
+            "restore brings the description back with the content"
+        );
+    }
+
+    #[test]
+    fn history_shows_the_description_and_a_description_only_change() {
+        let root = setup("desc-history");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("body\n".to_string());
+        create_args.description = Some("first".to_string());
+        run(&root, &create_args).unwrap();
+        let mut describe_args = args("describe", "/memories/notes.txt");
+        describe_args.description = Some("second".to_string());
+        run(&root, &describe_args).unwrap();
+
+        let out = run(&root, &args("history", "/memories/notes.txt")).unwrap();
+        assert!(out.contains("description: first"), "{out}");
+        assert!(out.contains("description: second"), "{out}");
+        assert!(
+            out.contains("describe"),
+            "the describe cause appears: {out}"
+        );
+    }
+
+    #[test]
+    fn view_directory_lists_descriptions() {
+        let root = setup("desc-view-dir");
+        let mut create_args = args("create", "/memories/described.txt");
+        create_args.file_text = Some("a\n".to_string());
+        create_args.description = Some("What described.txt is".to_string());
+        run(&root, &create_args).unwrap();
+        with_file(&root, "plain.txt", "b\n");
+
+        let out = run(&root, &args("view", "/memories")).unwrap();
+        assert!(
+            out.contains("described.txt\tWhat described.txt is"),
+            "{out}"
+        );
+        let plain_line = out.lines().find(|l| l.contains("plain.txt")).unwrap();
+        assert_eq!(
+            plain_line.matches('\t').count(),
+            1,
+            "an undescribed file shows no description column: {plain_line}"
+        );
+    }
+
+    #[test]
+    fn rename_does_not_carry_the_description() {
+        let root = setup("desc-rename");
+        let mut create_args = args("create", "/memories/draft.txt");
+        create_args.file_text = Some("body\n".to_string());
+        create_args.description = Some("draft notes".to_string());
+        run(&root, &create_args).unwrap();
+        let mut rename_args = args("rename", "/memories/draft.txt");
+        rename_args.new_path = Some("/memories/final.txt".to_string());
+        run(&root, &rename_args).unwrap();
+
+        assert!(
+            records_for(&root, "final.txt").is_empty(),
+            "the new path has no records and so no description"
+        );
+        assert_eq!(
+            records_for(&root, "draft.txt")[0].description.as_deref(),
+            Some("draft notes"),
+            "the old path's records remain"
+        );
+    }
+
+    /// The whole description sequence against the real layout serve sets up:
+    /// create with a description, an edit that inherits it, `describe` that
+    /// changes it alone, `history` showing both, `restore` reverting it with
+    /// the content, and a directory view listing it.
+    #[test]
+    fn end_to_end_descriptions_through_run() {
+        let home = temp_dir("e2e-descriptions");
+        let root = crate::root::root_in(&home);
+        crate::root::ensure(&root).unwrap();
+
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("first\n".to_string());
+        create_args.description = Some("What notes.txt is".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("first".to_string());
+        replace_args.new_str = Some("second".to_string());
+        run(&root, &replace_args).unwrap();
+        assert_eq!(
+            records_for(&root, "notes.txt")[1].description.as_deref(),
+            Some("What notes.txt is"),
+            "the edit inherited the description"
+        );
+
+        let mut describe_args = args("describe", "/memories/notes.txt");
+        describe_args.description = Some("A better description".to_string());
+        run(&root, &describe_args).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "second\n",
+            "describe left the content alone"
+        );
+
+        let out = run(&root, &args("history", "/memories/notes.txt")).unwrap();
+        assert!(out.contains("description: What notes.txt is"), "{out}");
+        assert!(out.contains("description: A better description"), "{out}");
+        assert!(out.contains("describe"), "{out}");
+
+        let mut restore_args = args("restore", "/memories/notes.txt");
+        restore_args.version = Some(1);
+        run(&root, &restore_args).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "first\n"
+        );
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[3].cause, "restore");
+        assert_eq!(
+            records[3].description.as_deref(),
+            Some("What notes.txt is"),
+            "the restore brought version 1's description back"
+        );
+
+        let out = run(&root, &args("view", "/memories")).unwrap();
+        assert!(out.contains("notes.txt\tWhat notes.txt is"), "{out}");
     }
 }

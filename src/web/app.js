@@ -24,6 +24,10 @@ var state = {
   filesView: null,
   filesList: null,
   filesCount: null,
+  // The paths whose version timeline is unfolded, keyed by path so the state
+  // survives a re-render and is shared by both list screens (spec: a file's
+  // disclosure unfolds its version timeline).
+  openTimeline: {},
   reader: null,
   readerBody: null,
   readerLines: null,
@@ -895,6 +899,23 @@ function focusedRow() {
   return null;
 }
 
+// Space toggles the selected row's disclosure (spec: a file's disclosure
+// unfolds its version timeline): Enter still opens the row in the Reader, and
+// Space unfolds it. Returns true only when there was a timeline to toggle, so
+// Space keeps its page-scroll default everywhere else.
+function toggleFocusedRow() {
+  var row = focusedRow();
+  if (!row || !row.parentNode) {
+    return false;
+  }
+  var twisty = row.parentNode.querySelector(".twisty");
+  if (!twisty || twisty.tagName !== "BUTTON") {
+    return false;
+  }
+  twisty.click();
+  return true;
+}
+
 // Move the row cursor (design D4): DOM focus over the current list's row links,
 // the first or last row when none is focused, scrolled into view. Returns true
 // only when focus actually moved, so the caller swallows the arrow key just
@@ -1016,6 +1037,11 @@ document.addEventListener("keydown", function (event) {
       }
       return;
     }
+    case " ":
+      if (toggleFocusedRow()) {
+        event.preventDefault();
+      }
+      return;
     case "c":
       event.preventDefault();
       copyShownMarkdown(currentCopyButton());
@@ -1111,7 +1137,7 @@ function renderChanges(target, params) {
     element(
       "p",
       "muted",
-      "Recorded changes, newest first. Select a change to read that version."
+      "Changes grouped by file, most recently changed first. Select a file to read its latest version, or unfold it to see each change."
     )
   );
   head.appendChild(filterHint());
@@ -1170,44 +1196,156 @@ function renderChangesFeed() {
     );
     return;
   }
-  var day = "";
-  var rows = null;
-  filtered.forEach(function (change) {
-    var changeDay = change.recorded_at.slice(0, 10);
-    if (changeDay !== day) {
-      day = changeDay;
-      feed.appendChild(element("h2", "day", changeDay));
-      rows = element("div", "rows");
-      feed.appendChild(rows);
-    }
-    rows.appendChild(changeRow(change));
+  var rows = element("div", "rows");
+  groupChangesByPath(filtered).forEach(function (group) {
+    rows.appendChild(changeGroup(group));
   });
+  feed.appendChild(rows);
   restoreRowFocus();
 }
 
-// One feed row: time, path, and the right cluster of cause, `+N -M`, and the
-// recorded version. A recorded change links to its version; a `new` entry has
-// no version, so it shows `—` and opens the file's current content (design
-// D2). It is a real link to the Reader; the `▸` marker is decorative CSS.
-function changeRow(change) {
+// The feed's changes grouped by file (spec: Main page shows the changes feed
+// newest first). The filtered feed is already newest first, so the first entry
+// per path is the file's latest change and the map's insertion order is the
+// newest-first file order.
+function groupChangesByPath(changes) {
+  var groups = new Map();
+  changes.forEach(function (change) {
+    if (!groups.has(change.path)) {
+      groups.set(change.path, []);
+    }
+    groups.get(change.path).push(change);
+  });
+  return Array.from(groups.values());
+}
+
+// One feed row: a file, not a change (spec: Main page shows the changes feed
+// newest first). The row shows the file's latest change — time, path with the
+// current description under it, and latest version — and links to that
+// version; the disclosure unfolds the file's version timeline (design D2, D6).
+// A `new` entry (no record) keeps a static marker.
+function changeGroup(group) {
+  var entry = element("div", "entry");
+  var wrap = element("div", "row-wrap");
+  var latest = group[0];
+  // A recorded file's timeline unfolds even when it has a single version; a
+  // `new` entry (no record) has nothing to unfold (design D4).
+  var canUnfold = latest.seq !== null;
+
+  var twisty;
+  if (canUnfold) {
+    twisty = element("button", "twisty");
+    twisty.type = "button";
+    twisty.setAttribute(
+      "aria-expanded",
+      state.openTimeline[latest.path] ? "true" : "false"
+    );
+    twisty.setAttribute("aria-label", "Changes for " + latest.path);
+    twisty.addEventListener("click", function () {
+      toggleTimeline(latest.path, entry, twisty, group, "changes");
+    });
+  } else {
+    twisty = element("span", "twisty static");
+    twisty.setAttribute("aria-hidden", "true");
+  }
+  wrap.appendChild(twisty);
+
   var row = link(
-    readerAddress(change.path, change.seq, "changes"),
+    readerAddress(latest.path, latest.seq, "changes"),
     "",
-    "row change-row"
+    "row group-row"
   );
-  row.appendChild(element("span", "when", change.recorded_at.slice(11, 19)));
-  row.appendChild(element("span", "file", change.path));
+  row.appendChild(element("span", "when", latest.recorded_at.slice(11, 19)));
+  var file = element("span", "file");
+  file.appendChild(element("span", "path", latest.path));
+  if (latest.description) {
+    file.appendChild(element("span", "desc", latest.description));
+  }
+  row.appendChild(file);
   var meta = element("span", "meta");
-  meta.appendChild(element("span", "cause", change.cause));
-  var size = element("span", "size");
-  size.appendChild(element("span", "added", "+" + change.added));
-  size.appendChild(element("span", "removed", "-" + change.removed));
-  meta.appendChild(size);
   meta.appendChild(
-    element("span", "version", change.seq === null ? "—" : "v" + change.seq)
+    element("span", "version", latest.seq === null ? "—" : "v" + latest.seq)
   );
   row.appendChild(meta);
-  return row;
+  wrap.appendChild(row);
+  entry.appendChild(wrap);
+
+  if (canUnfold) {
+    var panel = element("div", "timeline");
+    panel.hidden = !state.openTimeline[latest.path];
+    entry.appendChild(panel);
+    if (state.openTimeline[latest.path]) {
+      renderTimeline(panel, group, "changes");
+    }
+  }
+  return entry;
+}
+
+// One file's version timeline, newest first, shared by both list screens
+// (spec: a file's disclosure unfolds its version timeline): version, time,
+// cause, `+N -M`, and the description when that version changed it, the latest
+// version marked current. Each row links to its own version in the Reader.
+function renderTimeline(panel, changes, from) {
+  panel.textContent = "";
+  var tl = element("div", "tl");
+  var latest = changes.length > 0 ? changes[0].seq : null;
+  changes.forEach(function (change) {
+    var row = link(readerAddress(change.path, change.seq, from), "", "tl-row");
+    var version = element(
+      "span",
+      "v",
+      change.seq === null ? "—" : "v" + change.seq
+    );
+    if (change.seq === latest) {
+      version.className = "v current";
+    }
+    row.appendChild(version);
+    row.appendChild(
+      element(
+        "span",
+        "t",
+        change.recorded_at.slice(0, 10) + " " + change.recorded_at.slice(11, 16)
+      )
+    );
+    row.appendChild(element("span", "c", change.cause));
+    var size = element("span", "size");
+    size.appendChild(element("span", "added", "+" + change.added));
+    size.appendChild(element("span", "removed", "-" + change.removed));
+    row.appendChild(size);
+    var description = element("span", "d");
+    if (change.description_changed && change.version_description) {
+      description.textContent = change.version_description;
+    }
+    row.appendChild(description);
+    tl.appendChild(row);
+  });
+  panel.appendChild(tl);
+}
+
+// Fold or unfold a file's version timeline (spec: a file's disclosure unfolds
+// its version timeline). The timeline is derived from the feed already held,
+// so no fetch is made.
+function toggleTimeline(path, entry, twisty, changes, from) {
+  var open = !state.openTimeline[path];
+  state.openTimeline[path] = open;
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  var panel = entry.querySelector(".timeline");
+  if (!panel) {
+    return;
+  }
+  panel.hidden = !open;
+  if (open) {
+    renderTimeline(panel, changes, from);
+  }
+}
+
+// A file's recorded changes from the feed already held, newest first (spec:
+// the timeline needs no per-file fetch). The feed is all-time and newest first,
+// so a straight filter keeps that order.
+function fileTimeline(path) {
+  return state.changes.filter(function (change) {
+    return change.path === path;
+  });
 }
 
 // The "N new changes" affordance while the feed is scrolled away from the
@@ -1226,7 +1364,7 @@ function showNewChanges(count) {
     document.body.appendChild(newChanges);
   }
   newChanges.textContent =
-    count + (count === 1 ? " new change" : " new changes");
+    count + (count === 1 ? " file changed" : " files changed");
   newChanges.hidden = false;
 }
 
@@ -1347,7 +1485,7 @@ function renderFilesList() {
     );
     var rows = element("div", "rows");
     groups.get(directory).forEach(function (file) {
-      rows.appendChild(fileRow(file));
+      rows.appendChild(fileEntry(file));
     });
     list.appendChild(rows);
   });
@@ -1366,18 +1504,49 @@ function updateFilesCount(shown, total, filter) {
     : total + noun;
 }
 
-// One file row: path on the left, line count / version / created date / last
-// change as the right cluster. The created date is the file's first recorded
-// version when it has history, otherwise the filesystem's; when the two dates
-// are the same instant, one stamp carries both (design D5). It opens the
-// Reader at the file's latest version; the `▸` marker is decorative CSS.
-function fileRow(file) {
+// One Files entry: a row (the `▸` disclosure, then a link holding the path and
+// its description, and the right cluster) plus the version-timeline panel the
+// disclosure unfolds. The created date is the file's first recorded version
+// when it has history, otherwise the filesystem's; when the two dates are the
+// same instant, one stamp carries both (design D5). The link opens the Reader
+// at the file's latest version.
+function fileEntry(file) {
+  var entry = element("div", "entry");
+  var wrap = element("div", "row-wrap");
+
+  // The disclosure is offered whenever the file has a recorded version; a file
+  // with no record keeps a static marker (design D4).
+  var hasTimeline = file.latest_version !== null;
+  var twisty;
+  if (hasTimeline) {
+    twisty = element("button", "twisty");
+    twisty.type = "button";
+    twisty.setAttribute(
+      "aria-expanded",
+      state.openTimeline[file.path] ? "true" : "false"
+    );
+    twisty.setAttribute("aria-label", "Changes for " + file.path);
+    twisty.addEventListener("click", function () {
+      toggleTimeline(file.path, entry, twisty, fileTimeline(file.path), "files");
+    });
+  } else {
+    twisty = element("span", "twisty static");
+    twisty.setAttribute("aria-hidden", "true");
+  }
+  wrap.appendChild(twisty);
+
   var row = link(
     "/file?path=" + encodeURIComponent(file.path) + "&from=files",
     "",
     "row file-row"
   );
-  row.appendChild(element("span", "file", file.path));
+  var name = element("span", "file");
+  name.appendChild(element("span", "path", file.path));
+  if (file.description) {
+    name.appendChild(element("span", "desc", file.description));
+  }
+  row.appendChild(name);
+
   var meta = element("span", "meta");
   var count =
     file.lines === null
@@ -1407,7 +1576,18 @@ function fileRow(file) {
     );
   }
   row.appendChild(meta);
-  return row;
+  wrap.appendChild(row);
+  entry.appendChild(wrap);
+
+  if (hasTimeline) {
+    var panel = element("div", "timeline");
+    panel.hidden = !state.openTimeline[file.path];
+    entry.appendChild(panel);
+    if (state.openTimeline[file.path]) {
+      renderTimeline(panel, fileTimeline(file.path), "files");
+    }
+  }
+  return entry;
 }
 
 // The Reader's address for a file, an optional version, and its origin
@@ -1670,8 +1850,15 @@ function renderReaderData(result) {
 function renderFileBar(slot, data) {
   var bar = element("div", "file-bar");
   var name = element("span", "name");
-  name.appendChild(element("span", "sig", "::"));
-  name.appendChild(element("span", "path", data.path));
+  var nameLine = element("span", "name-line");
+  nameLine.appendChild(element("span", "sig", "::"));
+  nameLine.appendChild(element("span", "path", data.path));
+  name.appendChild(nameLine);
+  // The shown version's description sits under the path (spec: Reader shows
+  // the file's description).
+  if (data.description) {
+    name.appendChild(element("span", "desc", data.description));
+  }
   bar.appendChild(name);
 
   var versions = element("div", "versions");
@@ -1766,7 +1953,7 @@ events.onerror = function () {
 
 // Apply a pushed payload to whichever screen is visible, without reloading.
 function applyPush(changes, files) {
-  var arriving = newChangesSince(state.changes, changes);
+  var arriving = newGroupsSince(state.changes, changes);
   state.changes = changes;
   state.files = files;
 
@@ -1781,6 +1968,8 @@ function applyPush(changes, files) {
   }
 
   if (state.route.name === "files" && state.filesList) {
+    // The list rebuilds; an unfolded timeline re-derives from the fresh feed
+    // (spec: an unfolded timeline stays current).
     renderFilesList();
   }
 
@@ -1803,16 +1992,20 @@ function feedKey(change) {
   return change.path + ":" + (change.seq === null ? "new" : change.seq);
 }
 
-// How many changes in `next` are new against `previous`, keyed as `feedKey`
-// does, so a `new` entry counts once and not on every push.
-function newChangesSince(previous, next) {
+// The files with a change in `next` that is not in `previous`: the grouped
+// feed's new top-level rows (design D7).
+function newGroupsSince(previous, next) {
   var seen = new Set();
   previous.forEach(function (change) {
     seen.add(feedKey(change));
   });
-  return next.filter(function (change) {
-    return !seen.has(feedKey(change));
-  }).length;
+  var paths = new Set();
+  next.forEach(function (change) {
+    if (!seen.has(feedKey(change))) {
+      paths.add(change.path);
+    }
+  });
+  return paths.size;
 }
 
 // The Reader keeps its open content and offers the newer version instead of

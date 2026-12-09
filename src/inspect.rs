@@ -51,22 +51,29 @@ fn list_output(root: &Path) -> Result<String, String> {
 }
 
 /// The `list` listing: every file and directory under the root, files with
-/// their line count and available version range, directories with a trailing
-/// slash.
+/// their line count, available version range, and description when they have
+/// one, directories with a trailing slash.
 fn list(root: &Path) -> Result<String, String> {
-    let last_seqs = available_versions(root)?;
+    let latest = store_latest(root)?;
     let mut out = String::new();
-    for (line_count, relative) in crate::ops::walk(root, root)? {
+    for (line_count, relative, _key) in crate::ops::walk(root, root, root)? {
         if relative.ends_with('/') {
             out.push_str(&format!("{relative}\n"));
         } else {
             // Seq numbers are per-path and contiguous, so the last recorded
             // seq names every available version.
-            let versions = last_seqs
-                .get(&relative)
-                .map(|&last| format_versions(last))
+            let entry = latest.get(&relative);
+            let versions = entry
+                .map(|(last, _)| format_versions(*last))
                 .unwrap_or_else(|| "-".to_string());
-            out.push_str(&format!("{relative}\t{line_count}\t{versions}\n"));
+            match entry.and_then(|(_, description)| description.clone()) {
+                Some(description) => {
+                    out.push_str(&format!(
+                        "{relative}\t{line_count}\t{versions}\t{description}\n"
+                    ));
+                }
+                None => out.push_str(&format!("{relative}\t{line_count}\t{versions}\n")),
+            }
         }
     }
     Ok(out)
@@ -82,11 +89,14 @@ fn format_versions(last: u64) -> String {
     }
 }
 
-/// The last recorded seq per store path, keyed by display path: one read per
-/// store file, the same scan shape the `changes` log uses (design D4).
-fn available_versions(root: &Path) -> Result<std::collections::HashMap<String, u64>, String> {
+/// The last recorded seq and description per store path, keyed by display
+/// path: one read per store file, the same scan shape the `changes` log uses
+/// (design D4).
+fn store_latest(
+    root: &Path,
+) -> Result<std::collections::HashMap<String, (u64, Option<String>)>, String> {
     let store = crate::versions::store_dir(root);
-    let mut last_seqs = std::collections::HashMap::new();
+    let mut latest = std::collections::HashMap::new();
     if store.is_dir() {
         let mut files: Vec<PathBuf> = std::fs::read_dir(&store)
             .map_err(|e| {
@@ -114,11 +124,11 @@ fn available_versions(root: &Path) -> Result<std::collections::HashMap<String, u
                 .unwrap_or_default();
             let rel = crate::versions::decode_key(&encoded);
             if let Some(last) = crate::versions::read(&store, &rel)?.last() {
-                last_seqs.insert(rel, last.seq);
+                latest.insert(rel, (last.seq, last.description.clone()));
             }
         }
     }
-    Ok(last_seqs)
+    Ok(latest)
 }
 
 /// The `show` subcommand: print one memory file (or one recorded version),
@@ -333,6 +343,10 @@ pub struct ChangeRecord {
     pub added: usize,
     /// Lines removed against the previous version.
     pub removed: usize,
+    /// The description in effect at this version, when the file has one.
+    pub description: Option<String>,
+    /// Whether this version changed the description against the previous one.
+    pub description_changed: bool,
 }
 
 /// The structured store scan behind `changes` (design D5): every recorded
@@ -389,6 +403,11 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
             } else {
                 path_records[index - 1].content.as_str()
             };
+            let previous_description = if index == 0 {
+                None
+            } else {
+                path_records[index - 1].description.as_deref()
+            };
             let (added, removed) = ops::diff_counts(previous, &record.content);
             records.push(ChangeRecord {
                 recorded_at: record.recorded_at.clone(),
@@ -399,6 +418,8 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
                 cause: record.cause.clone(),
                 added,
                 removed,
+                description: record.description.clone(),
+                description_changed: record.description.as_deref() != previous_description,
             });
         }
     }
@@ -606,7 +627,31 @@ mod tests {
             new_path: None,
             view_range: None,
             version: None,
+            description: None,
         }
+    }
+
+    #[test]
+    fn list_shows_descriptions() {
+        let home = temp_dir("inspect-list-descriptions");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let mut described = memory_args("create", "/memories/described.md", "one\n");
+        described.description = Some("What described.md is".to_string());
+        ops::run(&root, &described).unwrap();
+        ops::run(&root, &memory_args("create", "/memories/plain.md", "two\n")).unwrap();
+
+        let out = list_output(&root).unwrap();
+        assert!(
+            out.contains("described.md\t1\tv1\tWhat described.md is"),
+            "{out}"
+        );
+        let plain = out.lines().find(|line| line.contains("plain.md")).unwrap();
+        assert_eq!(
+            plain.matches('\t').count(),
+            2,
+            "an undescribed file shows no description column: {plain}"
+        );
     }
 
     #[test]

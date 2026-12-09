@@ -113,7 +113,7 @@ The Changes screen SHALL let the user restrict the feed to a rolling timespan an
 
 ### Requirement: Files screen shows per-file metadata
 
-The Files screen SHALL show, for each file, its line count, its latest recorded version, and one timestamp. A file with recorded history SHALL show the time of its last recorded change; a file with no record SHALL show the time it was created, taken from the filesystem's creation time, falling back to its last-modified time when no creation time is available.
+The Files screen SHALL show, for each file, its description when it has one, its line count, its latest recorded version, and one timestamp. A file with recorded history SHALL show the time of its last recorded change; a file with no record SHALL show the time it was created, taken from the filesystem's creation time, falling back to its last-modified time when no creation time is available.
 
 #### Scenario: Metadata for a recorded file
 
@@ -129,6 +129,16 @@ The Files screen SHALL show, for each file, its line count, its latest recorded 
 
 - **WHEN** the platform or filesystem provides no creation time for a file
 - **THEN** the file's last-modified time is shown as its created time rather than no time
+
+#### Scenario: A described file shows its description
+
+- **WHEN** the Files screen lists a file whose latest version carries a description
+- **THEN** the description is shown alongside the path, muted, without crowding the line count, version, and timestamp
+
+#### Scenario: An undescribed file shows no description
+
+- **WHEN** the Files screen lists a file with no description
+- **THEN** it is listed with its path, line count, version, and timestamp only, with no empty description line
 
 ### Requirement: Files screen filters by path
 
@@ -204,22 +214,42 @@ The Reader SHALL render a file at its latest version by default and SHALL offer 
 
 ### Requirement: Main page shows the changes feed newest first
 
-The Changes screen SHALL show a feed of changes, ordered newest first and grouped by day: every recorded change (time, file path, cause, change size) from the version store, and every memory file that has no version record as a `new` entry (time, file path, size) drawn from the memory root. A `new` entry shows no version and opens the file's current content.
+The Changes screen SHALL show one row per memory file that has a recorded change in the selected timespan, ordered by most recent change, newest first, instead of one row per change. Each row SHALL show the file's path, its current description when it has one, its latest version, and its last-change time, and SHALL offer a disclosure that unfolds the file's changes. A memory file the store has no record of SHALL appear as a `new` entry with a static marker. The feed SHALL NOT be grouped by day.
 
 #### Scenario: Feed reflects recorded changes
 
-- **WHEN** the version store contains records for several files across several days
-- **THEN** the Changes screen lists those changes newest first with time, path, cause, and change size, under day headings
+- **WHEN** the version store contains several recorded changes for a file and one for another
+- **THEN** the Changes screen shows one row per file, newest change first, and no day headings
+
+#### Scenario: A file's several edits are one row
+
+- **WHEN** a file has three recorded changes
+- **THEN** the feed shows one row for it, not three rows
 
 #### Scenario: Unrecorded file appears as a new entry
 
 - **WHEN** the memory root contains a file that has no version record and the Changes screen is shown
-- **THEN** the feed lists it as a `new` entry with its path, its filesystem date, and its size, ordered among the recorded changes by that date
+- **THEN** the feed lists it as a `new` entry with its path, its filesystem date, and its size, ordered among the files by that date
 
 #### Scenario: A new entry opens the file's current content
 
 - **WHEN** the user selects a `new` entry
 - **THEN** the Reader opens that file at its current content and offers no version strip
+
+#### Scenario: A row opens the latest version
+
+- **WHEN** the user selects a file's row rather than its disclosure
+- **THEN** the Reader opens that file at its latest version
+
+#### Scenario: A described file shows its description in the feed
+
+- **WHEN** the Changes screen lists a file that has a description
+- **THEN** the file's current description is shown under its path, muted, without crowding the version and time
+
+#### Scenario: An undescribed file shows no description line
+
+- **WHEN** the Changes screen lists a file that has no description
+- **THEN** its row shows its path, version, and time only, with no empty description line
 
 #### Scenario: Fresh machine shows an empty state
 
@@ -826,3 +856,79 @@ The Reader SHALL return to the list it was opened from when the user follows its
 
 - **WHEN** the Reader is opened directly, with no list row behind it, and the user presses Arrow Left or follows the back link
 - **THEN** the origin screen named by `from` is shown without a restored row and without an error
+
+### Requirement: A file's disclosure unfolds its version timeline
+
+On the Changes and Files screens, a file's disclosure control SHALL unfold that file's recorded changes as a timeline, newest first: version, time, cause, change size, and the description when that version changed it, the latest version marked current. The control SHALL be keyboard-operable, and Space SHALL toggle the selected row's timeline. The control SHALL NOT prevent the path from opening the Reader, and a file with no recorded version SHALL show a static marker instead.
+
+#### Scenario: Unfolding a file's timeline
+
+- **WHEN** the user activates the disclosure control on a file with three versions
+- **THEN** the panel lists those versions newest first, each with version, time, cause, and change size, the latest marked current
+
+#### Scenario: A single-version file still unfolds
+
+- **WHEN** the user activates the disclosure control on a file with one version
+- **THEN** the panel shows that version with its time, cause, and change size
+
+#### Scenario: The description appears in the timeline
+
+- **WHEN** a version in the timeline changed the file's description
+- **THEN** that row shows the description, and versions that left it unchanged show none
+
+#### Scenario: The path still opens the Reader
+
+- **WHEN** the user activates the file's path rather than the disclosure control
+- **THEN** the Reader opens at the file's latest version, as before
+
+#### Scenario: Keyboard operation
+
+- **WHEN** the disclosure control has focus and the user presses Enter or Space
+- **THEN** the timeline toggles open or closed
+
+#### Scenario: Space toggles the selected row
+
+- **WHEN** a row is selected in the Changes or Files list and the user presses Space
+- **THEN** that file's timeline toggles open or closed
+
+#### Scenario: No timeline to unfold
+
+- **WHEN** a file has no recorded version
+- **THEN** its marker is not an active disclosure control
+
+### Requirement: The timeline needs no per-file fetch and stays current
+
+The viewer SHALL derive a file's timeline from the changes feed it already holds for every screen, so the all-files index SHALL carry no per-file change history and the viewer SHALL make no per-file history request. While a timeline is unfolded, the viewer SHALL update it when that file changes, without the user reloading the page.
+
+#### Scenario: The index stays free of per-file history
+
+- **WHEN** the Files screen is loaded
+- **THEN** the index payload carries each file's latest description only, not its version history
+
+#### Scenario: An unfolded timeline stays current
+
+- **WHEN** a file gains a version while its timeline is unfolded
+- **THEN** the panel gains the new entry within a few seconds without user action
+
+### Requirement: Reader shows the file's description
+
+The Reader SHALL show the shown file's description under its path, when the file has one.
+
+#### Scenario: Reader header carries the description
+
+- **WHEN** the Reader opens a file whose latest version carries a description
+- **THEN** the description is shown under the path in the Reader's header
+
+### Requirement: Descriptions keep the viewer read-only
+
+Showing a description and unfolding its history SHALL NOT create, change, or delete any memory file or version record, and SHALL NOT widen the viewer's Content-Security-Policy.
+
+#### Scenario: No memory is changed
+
+- **WHEN** the user views a description or unfolds its history
+- **THEN** no memory file or version record is created, changed, or deleted
+
+#### Scenario: The policy stays as it was
+
+- **WHEN** the page that offers the description controls is requested
+- **THEN** its Content-Security-Policy is unchanged from the rest of the viewer
