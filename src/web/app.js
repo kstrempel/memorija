@@ -1219,6 +1219,22 @@ function groupChangesByPath(changes) {
   return Array.from(groups.values());
 }
 
+// A file's latest version: the record with the highest recorded version number,
+// never the group's first element. `recorded_at` has one-second resolution, so a
+// file's newest versions routinely share a second and feed order alone cannot
+// identify the latest (design D2; spec: `web-ui`, "A file's latest version is
+// its highest version number"). A group with no recorded version falls back to
+// its first element.
+function highestVersion(changes) {
+  var best = null;
+  changes.forEach(function (change) {
+    if (change.seq !== null && (best === null || change.seq > best.seq)) {
+      best = change;
+    }
+  });
+  return best || changes[0];
+}
+
 // One feed row: a file, not a change (spec: Main page shows the changes feed
 // newest first). The row shows the file's latest change — time, path with the
 // current description under it, and latest version — and links to that
@@ -1227,7 +1243,10 @@ function groupChangesByPath(changes) {
 function changeGroup(group) {
   var entry = element("div", "entry");
   var wrap = element("div", "row-wrap");
-  var latest = group[0];
+  // The row's badge, link and time all describe the file's latest version, which
+  // is its highest recorded version rather than the group's first element
+  // (design D2).
+  var latest = highestVersion(group);
   // A recorded file's timeline unfolds even when it has a single version; a
   // `new` entry (no record) has nothing to unfold (design D4).
   var canUnfold = latest.seq !== null;
@@ -1288,7 +1307,10 @@ function changeGroup(group) {
 function renderTimeline(panel, changes, from) {
   panel.textContent = "";
   var tl = element("div", "tl");
-  var latest = changes.length > 0 ? changes[0].seq : null;
+  // The current marker follows the file's highest version, not the first row
+  // (design D2).
+  var newest = highestVersion(changes);
+  var latest = newest ? newest.seq : null;
   changes.forEach(function (change) {
     var row = link(readerAddress(change.path, change.seq, from), "", "tl-row");
     var version = element(

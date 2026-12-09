@@ -350,6 +350,14 @@ description; the per-version descriptions live on the change feed, and the
 viewer derives a file's version timeline from that feed, so unfolding makes no
 per-file request.
 
+A file's latest version is its **highest recorded version number**, never a
+position in the change feed: `recorded_at` has one-second resolution and the
+memory tool records many versions inside one second, so the feed orders a shared
+timestamp by descending `seq` and the Files index reduces each path to its highest
+`seq` (`snapshot`'s `latest` map, the mirror of its `earliest`). The Changes row,
+the Files entry, the timeline's current marker and the Reader therefore agree on
+the version a file is actually at.
+
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.
 

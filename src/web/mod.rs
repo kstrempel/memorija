@@ -461,12 +461,15 @@ struct FileQuery {
 /// memory file the store has no record of, and every memory file with its
 /// metadata. The root is walked once, so both surfaces agree.
 ///
-/// The newest change per path comes from the same newest-first scan the feed
-/// uses; the smallest sequence is the file's first recorded version. Line
-/// counts and created dates read each file once; symlinks are never followed,
-/// so no content or metadata beyond the root is read.
+/// The latest version per path is its **highest** recorded sequence, and its
+/// first version its smallest, each reduced over the scan rather than read from
+/// the scan's order (design D2): `recorded_at` has one-second resolution, so a
+/// file's newest versions can share a second and the scan's first record is not
+/// reliably its latest. Line counts and created dates read each file once;
+/// symlinks are never followed, so no content or metadata beyond the root is
+/// read.
 fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, Vec<FileEntry>) {
-    // The scan is newest first, so the first record per path is the latest.
+    // The largest sequence per path is the file's latest version.
     let mut latest: std::collections::HashMap<&str, (u64, &str)> = std::collections::HashMap::new();
     // The smallest sequence per path is the file's first recorded version.
     let mut earliest: std::collections::HashMap<&str, (u64, &str)> =
@@ -477,6 +480,11 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     for change in changes {
         latest
             .entry(change.path.as_str())
+            .and_modify(|entry| {
+                if change.seq > entry.0 {
+                    *entry = (change.seq, change.recorded_at.as_str());
+                }
+            })
             .or_insert((change.seq, change.recorded_at.as_str()));
         earliest
             .entry(change.path.as_str())
@@ -563,13 +571,17 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     (feed, files)
 }
 
-/// Order the feed newest first, ties stable on path then sequence (design D3).
+/// Order the feed newest first: by `recorded_at` descending, ties on path, and
+/// within one timestamp the **highest version first** (design D1). `recorded_at`
+/// has one-second resolution, so a file's newest versions routinely share a
+/// second; ordering that second by descending `seq` is what makes "newest first"
+/// true there and what lets a consumer read a path's first record as its latest.
 fn sort_feed(feed: &mut [FeedEntry]) {
     feed.sort_by(|a, b| {
         b.recorded_at
             .cmp(&a.recorded_at)
             .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.seq.cmp(&b.seq))
+            .then_with(|| b.seq.cmp(&a.seq))
     });
 }
 
@@ -1327,6 +1339,56 @@ mod tests {
             "{head}"
         );
         assert_eq!(ico, png, "the default probe serves the same icon bytes");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shared_second_reports_the_files_highest_version() {
+        // `recorded_at` has one-second resolution, so a file's newest versions
+        // routinely share a second (spec: `web-ui`, "A file's latest version is
+        // its highest version number"). The feed must order that second newest
+        // version first, and the index must report the highest version — never
+        // whichever record the feed happens to list first.
+        let home = temp_dir("web-same-second");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("doc.md"), "d\n").unwrap();
+        seed_store(
+            &root,
+            &[
+                ("doc.md", 1, "a\n", "create", "2026-12-09T15:27:32Z"),
+                ("doc.md", 2, "b\n", "str_replace", "2026-12-09T15:36:55Z"),
+                ("doc.md", 3, "c\n", "str_replace", "2026-12-09T15:36:55Z"),
+                ("doc.md", 4, "d\n", "str_replace", "2026-12-09T15:36:55Z"),
+            ],
+        );
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let seqs: Vec<u64> = json["changes"]
+            .as_array()
+            .expect("a changes array")
+            .iter()
+            .map(|change| change["seq"].as_u64().expect("a sequence"))
+            .collect();
+        assert_eq!(
+            seqs,
+            [4, 3, 2, 1],
+            "the shared second comes back newest version first: {json}"
+        );
+
+        let (status, body) = http_get(port, "/api/files");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            json["files"][0]["latest_version"], 4,
+            "the index reports the file's highest version: {json}"
+        );
+        assert_eq!(
+            json["files"][0]["last_changed"], "2026-12-09T15:36:55Z",
+            "the latest version's own time: {json}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2151,6 +2213,10 @@ mod tests {
             "description_changed",
             // The disclosure is active for any recorded version (task 6.1).
             "latest_version !== null",
+            // The row's latest version is the file's highest recorded version,
+            // not the feed's first entry (spec: `web-ui`, "A file's latest
+            // version is its highest version number").
+            "function highestVersion",
             // Space toggles the selected row's timeline (task 8.1).
             "function toggleFocusedRow",
         ] {
