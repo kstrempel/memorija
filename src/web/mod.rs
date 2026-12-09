@@ -164,11 +164,11 @@ fn mtime_nanos(meta: &std::fs::Metadata) -> Option<u128> {
 /// error object the page can show.
 fn updates_json(root: &Path) -> String {
     match inspect::scan_changes(root, Some(&Timespan::All)) {
-        Ok(changes) => serde_json::to_string(&UpdatesResponse {
-            files: file_entries(root, &changes),
-            changes,
-        })
-        .expect("UpdatesResponse serializes as JSON"),
+        Ok(changes) => {
+            let (changes, files) = snapshot(root, &changes);
+            serde_json::to_string(&UpdatesResponse { changes, files })
+                .expect("UpdatesResponse serializes as JSON")
+        }
         Err(message) => serde_json::to_string(&ErrorResponse { error: message })
             .expect("ErrorResponse serializes as JSON"),
     }
@@ -333,12 +333,12 @@ async fn fallback(uri: axum::http::Uri) -> axum::response::Response {
 
 #[derive(Serialize)]
 struct ChangesResponse {
-    changes: Vec<inspect::ChangeRecord>,
+    changes: Vec<FeedEntry>,
 }
 
 #[derive(Serialize)]
 struct UpdatesResponse {
-    changes: Vec<inspect::ChangeRecord>,
+    changes: Vec<FeedEntry>,
     files: Vec<FileEntry>,
 }
 
@@ -347,16 +347,31 @@ struct FilesResponse {
     files: Vec<FileEntry>,
 }
 
+/// One row of the Changes feed (design D2): a recorded change carries its
+/// per-path sequence, while a `new` entry for a memory file the store has no
+/// record of carries `null` and the cause `new`.
+#[derive(Serialize)]
+struct FeedEntry {
+    recorded_at: String,
+    path: String,
+    cause: String,
+    added: usize,
+    removed: usize,
+    seq: Option<u64>,
+}
+
 /// One memory file in the all-files index (design D4): its path, line count,
-/// latest recorded version, and the time of that version's record. `lines`
-/// is `null` for an unreadable or non-text file; version and time are `null`
-/// when the file has no recorded history.
+/// latest recorded version, the time of that version's record, and its created
+/// date. `lines` is `null` for an unreadable or non-text file; version, times
+/// and created date are `null` when the file has no recorded history and the
+/// filesystem reports no date.
 #[derive(Serialize)]
 struct FileEntry {
     path: String,
     lines: Option<usize>,
     latest_version: Option<u64>,
     last_changed: Option<String>,
+    created: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -370,13 +385,15 @@ fn api_error(status: StatusCode, message: String) -> (StatusCode, Json<ErrorResp
     (status, Json(ErrorResponse { error: message }))
 }
 
-/// `GET /api/changes`: the version store's change log, newest first (design
-/// D5). An empty or fresh machine returns an empty list, never an error.
+/// `GET /api/changes`: the changes feed, newest first (design D1, D5). The
+/// recorded changes plus a `new` entry for every memory file the store has no
+/// record of. An empty or fresh machine returns an empty list, never an error.
 async fn api_changes(State(state): State<WebState>) -> ApiResult<ChangesResponse> {
     let changes = match inspect::scan_changes(&state.root, Some(&Timespan::All)) {
         Ok(changes) => changes,
         Err(message) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message)),
     };
+    let (changes, _) = snapshot(&state.root, &changes);
     Ok((StatusCode::OK, Json(ChangesResponse { changes })))
 }
 
@@ -387,42 +404,126 @@ struct FileQuery {
     version: Option<String>,
 }
 
-/// Every memory file in the root with its metadata (design D1, D4), sorted by
-/// path. Includes files with no records in the version store; a missing root
-/// yields an empty list, never an error.
+/// The Changes feed and the all-files index from one scan (design D1, D3, D4):
+/// the recorded changes mapped into feed entries, one `new` entry for every
+/// memory file the store has no record of, and every memory file with its
+/// metadata. The root is walked once, so both surfaces agree.
 ///
 /// The newest change per path comes from the same newest-first scan the feed
-/// uses. Line counts read each file once; symlinks are counted as unreadable
-/// so no content beyond the root is ever read.
-fn file_entries(root: &Path, changes: &[inspect::ChangeRecord]) -> Vec<FileEntry> {
+/// uses; the smallest sequence is the file's first recorded version. Line
+/// counts and created dates read each file once; symlinks are never followed,
+/// so no content or metadata beyond the root is read.
+fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, Vec<FileEntry>) {
     // The scan is newest first, so the first record per path is the latest.
-    let mut newest: std::collections::HashMap<&str, (u64, &str)> = std::collections::HashMap::new();
+    let mut latest: std::collections::HashMap<&str, (u64, &str)> = std::collections::HashMap::new();
+    // The smallest sequence per path is the file's first recorded version.
+    let mut earliest: std::collections::HashMap<&str, (u64, &str)> =
+        std::collections::HashMap::new();
     for change in changes {
-        newest
+        latest
             .entry(change.path.as_str())
             .or_insert((change.seq, change.recorded_at.as_str()));
+        earliest
+            .entry(change.path.as_str())
+            .and_modify(|entry| {
+                if change.seq < entry.0 {
+                    *entry = (change.seq, change.recorded_at.as_str());
+                }
+            })
+            .or_insert((change.seq, change.recorded_at.as_str()));
     }
+
+    let mut feed: Vec<FeedEntry> = changes
+        .iter()
+        .map(|change| FeedEntry {
+            recorded_at: change.recorded_at.clone(),
+            path: change.path.clone(),
+            cause: change.cause.clone(),
+            added: change.added,
+            removed: change.removed,
+            seq: Some(change.seq),
+        })
+        .collect();
 
     // A nonexistent root (fresh machine) is the empty-index case, not an
     // error; everything the walker sees is already inside the canonical root.
     let Ok(canon) = root.canonicalize() else {
-        return Vec::new();
+        sort_feed(&mut feed);
+        return (feed, Vec::new());
     };
-    let mut files = Vec::new();
-    walk_files(&canon, &canon, &mut files);
-    files.sort();
-    files
-        .into_iter()
-        .map(|path| {
-            let latest = newest.get(path.as_str());
-            FileEntry {
-                lines: line_count(&canon.join(&path)),
-                latest_version: latest.map(|(seq, _)| *seq),
-                last_changed: latest.map(|(_, at)| (*at).to_string()),
-                path,
-            }
-        })
-        .collect()
+    let mut paths = Vec::new();
+    walk_files(&canon, &canon, &mut paths);
+    paths.sort();
+
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let full = canon.join(&path);
+        let lines = line_count(&full);
+        let latest_entry = latest.get(path.as_str());
+        let fs_created = file_created_stamp(&full);
+        // A recorded file's creation is its first version; otherwise the
+        // filesystem's creation time, when it reports one.
+        let created = earliest
+            .get(path.as_str())
+            .map(|(_, at)| (*at).to_string())
+            .or_else(|| fs_created.clone());
+        // A memory file the store has no record of joins the feed as `new`,
+        // dated from the filesystem (design D3).
+        if latest_entry.is_none()
+            && let Some(at) = fs_created
+        {
+            feed.push(FeedEntry {
+                recorded_at: at,
+                path: path.clone(),
+                cause: "new".to_string(),
+                added: lines.unwrap_or(0),
+                removed: 0,
+                seq: None,
+            });
+        }
+        files.push(FileEntry {
+            lines,
+            latest_version: latest_entry.map(|(seq, _)| *seq),
+            last_changed: latest_entry.map(|(_, at)| (*at).to_string()),
+            created,
+            path,
+        });
+    }
+    sort_feed(&mut feed);
+    (feed, files)
+}
+
+/// Order the feed newest first, ties stable on path then sequence (design D3).
+fn sort_feed(feed: &mut [FeedEntry]) {
+    feed.sort_by(|a, b| {
+        b.recorded_at
+            .cmp(&a.recorded_at)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.seq.cmp(&b.seq))
+    });
+}
+
+/// A file's created date from the filesystem (design D4): its creation time
+/// when the platform reports one, otherwise its last-modified time. `None`
+/// only when neither is available.
+fn created_stamp(
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+) -> Option<String> {
+    let at = created.or(modified)?;
+    let secs = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(crate::versions::format_utc(secs))
+}
+
+/// The created date of a memory file (design D4). A symlink or any other
+/// non-regular file is `None`, matching its unknown line count, so no metadata
+/// beyond the root is read.
+fn file_created_stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    created_stamp(meta.created().ok(), meta.modified().ok())
 }
 
 /// The line count of a memory file, or `None` when it is not a readable text
@@ -488,6 +589,10 @@ struct FileResponse {
     lines: usize,
     /// The content rendered from markdown into HTML (design D2).
     html: String,
+    /// The raw markdown of the content actually returned, for the Reader's
+    /// copy control (design D1 of `add-reader-copy-markdown`): the exact
+    /// source, never reconstructed from `html`.
+    markdown: String,
     /// The file's version timeline, oldest first (design D8).
     history: Vec<HistoryEntry>,
 }
@@ -528,20 +633,16 @@ fn history_of(records: &[crate::versions::Record]) -> Vec<HistoryEntry> {
 }
 
 /// `GET /api/files`: the all-files index (design D1, D4) — every memory file
-/// in the root with its line count, latest version, and last change, sorted
-/// by path, regardless of recorded changes. A nonexistent root returns an
-/// empty list, never an error.
+/// in the root with its line count, latest version, created date, and last
+/// change, sorted by path, regardless of recorded changes. A nonexistent root
+/// returns an empty list, never an error.
 async fn api_files(State(state): State<WebState>) -> ApiResult<FilesResponse> {
     let changes = match inspect::scan_changes(&state.root, Some(&Timespan::All)) {
         Ok(changes) => changes,
         Err(message) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message)),
     };
-    Ok((
-        StatusCode::OK,
-        Json(FilesResponse {
-            files: file_entries(&state.root, &changes),
-        }),
-    ))
+    let (_, files) = snapshot(&state.root, &changes);
+    Ok((StatusCode::OK, Json(FilesResponse { files })))
 }
 
 /// `GET /api/file?path=…[&version=…]`: one memory file rendered as HTML, with
@@ -591,7 +692,7 @@ async fn api_file(
     let latest_version = records.last().map(|record| record.seq);
     let history = history_of(&records);
 
-    let (version, is_current, lines, html) = match query.version.as_deref() {
+    let (version, is_current, lines, html, markdown) = match query.version.as_deref() {
         None => {
             let content = std::fs::read_to_string(&target.path).map_err(|error| {
                 api_error(
@@ -607,6 +708,7 @@ async fn api_file(
                 true,
                 content.lines().count(),
                 markdown::render(&content),
+                content,
             )
         }
         Some(raw) => {
@@ -623,6 +725,7 @@ async fn api_file(
                 Some(record.seq) == latest_version,
                 record.content.lines().count(),
                 markdown::render(&record.content),
+                record.content,
             )
         }
     };
@@ -635,6 +738,7 @@ async fn api_file(
             is_current,
             lines,
             html,
+            markdown,
             history,
         }),
     ))
@@ -746,6 +850,46 @@ mod tests {
             assert!(
                 body.contains("/app.css") && body.contains("/app.js") && body.contains("/prefs.js"),
                 "{path} references the split assets: {body}"
+            );
+            // The header navigation offers the two navigable screens only: the
+            // Reader is a detail view reached from a row, not a tab (design D1).
+            assert!(
+                body.contains(r#"data-screen="changes""#)
+                    && body.contains(r#"data-screen="files""#)
+                    && !body.contains(r#"data-screen="file""#),
+                "{path} navigates Changes and Files with no Reader entry: {body}"
+            );
+            // The header also offers the shortcuts help, and its dialog is
+            // served closed carrying the full key list (design D6, D7).
+            assert!(
+                body.contains(r#"aria-label="Keyboard shortcuts""#)
+                    && body.contains(r#"id="shortcuts-open""#),
+                "{path} carries the shortcuts control: {body}"
+            );
+            let shortcuts = body.find("<dialog class=\"shortcuts\"").unwrap_or_else(|| {
+                panic!("{path} serves the shortcuts dialog: {body}");
+            });
+            assert!(
+                body.contains("Keyboard shortcuts")
+                    && body.contains("data-shortcuts-close")
+                    && body.contains(">Esc<"),
+                "{path} fills the shortcuts dialog: {body}"
+            );
+            for key in [
+                ">/<", ">1<", ">2<", ">c<", ">&darr;<", ">&uarr;<", ">&larr;<", ">&rarr;<", ">s<",
+                ">?<",
+            ] {
+                assert!(
+                    body.contains(key),
+                    "{path} lists the shortcut `{key}`: {body}"
+                );
+            }
+            let shortcuts_tag_end =
+                shortcuts + body[shortcuts..].find('>').expect("a shortcuts start tag");
+            let shortcuts_start = &body[shortcuts..shortcuts_tag_end];
+            assert!(
+                !shortcuts_start.contains(" open"),
+                "{path} serves the shortcuts dialog closed: {shortcuts_start}"
             );
             // The settings control and its dialog are part of the shared shell
             // on every screen, and the dialog is closed in the served markup so
@@ -915,6 +1059,30 @@ mod tests {
         ] {
             assert!(css.contains(marker), "app.css carries `{marker}`: {css}");
         }
+
+        // The client carries the plain Files copy rather than the old
+        // implementation wording (spec: `web-ui`, "Files screen introduces the
+        // index in plain language").
+        let (status, script) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{script}");
+        for marker in ["Every file in your memory.", "No memory files yet."] {
+            assert!(script.contains(marker), "app.js carries `{marker}`");
+        }
+        assert!(
+            !script.contains("whether or not it has recorded changes"),
+            "the old technical Files copy is gone"
+        );
+        // The client wires the shortcuts and the overlay (spec: `web-ui`,
+        // "Keyboard shortcuts drive the viewer" / "Shortcuts help overlay").
+        for marker in [
+            r#"getElementById("shortcuts")"#,
+            "openShortcuts",
+            "moveRowCursor",
+            "focusCurrentFilter",
+            "currentCopyButton",
+        ] {
+            assert!(script.contains(marker), "app.js carries `{marker}`");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -958,6 +1126,95 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn api_changes_lists_unrecorded_files_as_new_entries() {
+        let home = temp_dir("web-changes-new");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("recorded.md"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("scratch.md"), "a\nb\nc\n").unwrap();
+        // A record far in the past, so the filesystem-dated `new` entry leads.
+        seed_store(
+            &root,
+            &[(
+                "recorded.md",
+                1,
+                "one\ntwo\n",
+                "create",
+                "2020-01-01T10:00:00Z",
+            )],
+        );
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let changes = json["changes"].as_array().expect("a changes array");
+        assert_eq!(
+            changes.len(),
+            2,
+            "the recorded change and the unrecorded file: {json}"
+        );
+        // The unrecorded file is newer than the 2020 record, so it leads.
+        assert_eq!(changes[0]["path"], "scratch.md", "{json}");
+        assert_eq!(changes[0]["cause"], "new", "{json}");
+        assert_eq!(changes[0]["seq"], serde_json::Value::Null, "{json}");
+        assert_eq!(changes[0]["added"], 3, "its line count: {json}");
+        assert_eq!(changes[0]["removed"], 0, "{json}");
+        assert!(
+            changes[0]["recorded_at"].as_str().unwrap().ends_with('Z'),
+            "dated from the filesystem: {json}"
+        );
+        // The recorded file is not repeated as a `new` entry.
+        assert_eq!(changes[1]["path"], "recorded.md", "{json}");
+        assert_eq!(changes[1]["seq"], 1, "{json}");
+        assert_eq!(changes[1]["cause"], "create", "{json}");
+    }
+
+    #[test]
+    fn created_stamp_prefers_creation_and_falls_back_to_modification() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let created = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let modified = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+        assert_eq!(
+            created_stamp(Some(created), Some(modified)),
+            Some(crate::versions::format_utc(1_700_000_000)),
+            "the creation time wins"
+        );
+        assert_eq!(
+            created_stamp(Some(created), None),
+            Some(crate::versions::format_utc(1_700_000_000))
+        );
+        assert_eq!(
+            created_stamp(None, Some(modified)),
+            Some(crate::versions::format_utc(1_800_000_000)),
+            "no creation time falls back to the modification time"
+        );
+        assert_eq!(created_stamp(None, None), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn served_app_js_carries_the_new_entry_and_one_date() {
+        let root = root::root_in(&temp_dir("web-app-js"));
+        let port = spawn_app(root).await;
+
+        let (status, js) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{js}");
+        assert!(
+            js.contains("change.seq === null"),
+            "the client renders a versionless `new` row: {js}"
+        );
+        assert!(
+            js.contains("file.last_changed || file.created"),
+            "the client shows one timestamp, the created time when unrecorded: {js}"
+        );
+        assert!(
+            js.contains("function feedKey"),
+            "the live-update diff keys a `new` entry: {js}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn api_file_renders_markdown_with_version_metadata() {
         let root = root::root_in(&temp_dir("web-file"));
         std::fs::create_dir_all(&root).unwrap();
@@ -984,6 +1241,10 @@ mod tests {
         assert_eq!(json["version"], serde_json::Value::Null, "no records yet");
         assert_eq!(json["is_current"], true, "the live content is current");
         assert_eq!(json["lines"], 7, "the rendered content's line count");
+        assert_eq!(
+            json["markdown"], "# Heading\n\n- item\n\n```rust\ncode\n```\n",
+            "the raw markdown is the exact source, for the copy control: {json}"
+        );
         assert_eq!(
             json["history"],
             serde_json::json!([]),
@@ -1018,6 +1279,10 @@ mod tests {
         let html = json["html"].as_str().unwrap();
         assert!(html.contains("a2"), "the live content: {html}");
         assert!(!html.contains("a1"), "not the older line: {html}");
+        assert_eq!(
+            json["markdown"], "a2\n",
+            "the live source is what a copy takes: {json}"
+        );
 
         // The version timeline is oldest first, with diff counts.
         let history = json["history"].as_array().expect("a history array");
@@ -1054,12 +1319,20 @@ mod tests {
         let html = json["html"].as_str().unwrap();
         assert!(html.contains("a1"), "version 1's content: {html}");
         assert!(!html.contains("a2"), "nothing from later versions: {html}");
+        assert_eq!(
+            json["markdown"], "a1\n",
+            "a past version copies its own recorded source, not the live file: {json}"
+        );
 
         // A multi-line past version reports its own line count, not the live
         // file's.
         let (_, body) = http_get(port, "/api/file?path=a.txt&version=2");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["lines"], 2, "version 2 is two lines: {json}");
+        assert_eq!(
+            json["markdown"], "a1\na2\n",
+            "version 2's recorded source: {json}"
+        );
 
         // The latest recorded version is still current when requested.
         let (_, body) = http_get(port, "/api/file?path=a.txt&version=3");
@@ -1226,6 +1499,10 @@ mod tests {
                 "{path}: {message}"
             );
             assert!(!body.contains("classified"), "no outside content: {body}");
+            assert!(
+                !body.contains("\"markdown\""),
+                "a refused request exposes no raw markdown: {body}"
+            );
         }
     }
 
@@ -1298,8 +1575,13 @@ mod tests {
         assert_eq!(recorded["lines"], 2, "{json}");
         assert_eq!(recorded["latest_version"], 2, "{json}");
         assert_eq!(recorded["last_changed"], "2027-01-05T12:30:00Z", "{json}");
+        assert_eq!(
+            recorded["created"], "2027-01-01T10:00:00Z",
+            "the recorded file's created date is its first version: {json}"
+        );
 
-        // Nested and unrecorded files still carry their line count.
+        // Nested and unrecorded files still carry their line count, and their
+        // created date comes from the filesystem.
         assert_eq!(files[2]["lines"], 3, "{json}");
         assert_eq!(
             files[2]["latest_version"],
@@ -1308,6 +1590,15 @@ mod tests {
         );
         assert_eq!(files[2]["last_changed"], serde_json::Value::Null, "{json}");
         assert_eq!(files[3]["lines"], 1, "{json}");
+        for index in [0, 2, 3] {
+            let created = files[index]["created"]
+                .as_str()
+                .unwrap_or_else(|| panic!("file {index} has a created date: {json}"));
+            assert!(
+                created.len() == 20 && created.ends_with('Z'),
+                "file {index} created date is a stored timestamp: {json}"
+            );
+        }
 
         // Unreadable non-text files have no line count.
         assert_eq!(files[0]["lines"], serde_json::Value::Null, "{json}");
@@ -1398,9 +1689,11 @@ mod tests {
             ["escape.md", "links"],
             "in-root link paths only: {json}"
         );
-        // A symlink's line count is unknown rather than read through.
+        // A symlink's line count and created date are unknown rather than read
+        // through.
         for file in json["files"].as_array().unwrap() {
             assert_eq!(file["lines"], serde_json::Value::Null, "{json}");
+            assert_eq!(file["created"], serde_json::Value::Null, "{json}");
         }
         assert!(!body.contains("secrets"), "no outside file names: {body}");
         assert!(
@@ -1439,11 +1732,12 @@ mod tests {
         );
 
         // A file created without any store record (a manual touch) must
-        // still reach the page: the root's shape moves the poller.
+        // still reach the page, and must arrive as a `new` feed entry: the
+        // root's shape moves the poller.
         std::fs::write(root.join("unrecorded.md"), "scratch\n").unwrap();
         read_until_contains(
             &mut stream,
-            "unrecorded.md",
+            "\"path\":\"unrecorded.md\",\"cause\":\"new\"",
             Duration::from_secs(10),
             "root movement",
         );

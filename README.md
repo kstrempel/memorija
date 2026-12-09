@@ -27,7 +27,8 @@ back up or edit by hand.
 - **Web viewer** — `memorija web` opens a local, read-only viewer with three
   screens: a live Changes feed, a Files index with per-file metadata, and a
   Reader that can show any recorded version. It renders markdown, including
-  Mermaid diagrams, and updates itself.
+  Mermaid diagrams, updates itself, and lets you copy the raw markdown of the
+  shown file or version to the clipboard.
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -142,8 +143,17 @@ on startup when binding to a non-loopback address. Defaults: port `8081`
 
 The viewer offers no way to modify memories — it only reads the memory root
 and the version store, and never creates or seeds either. It uses a monospace,
-square-edged terminal layout; the `/` key focuses the path filter on the
-Changes and Files screens, and `Escape` releases it.
+square-edged terminal layout.
+
+A handful of keyboard shortcuts work on any screen, ignored while you are typing
+in a field: `/` focuses the path filter on the Changes and Files screens and
+`Escape` releases it; `1`/`2` switch between Changes and Files; `s` opens the
+settings dialog; the arrow keys move through the rows of a list and out of the
+path filter, and Arrow Right opens the selected row; `c` on the Reader copies
+the shown version's markdown; and `?` opens a help overlay that lists every
+shortcut, as does the `?` control in the header. Arrow Left, or the Reader's
+back link, returns to the list the file was opened from — with its filter — and
+puts the cursor back on the same file.
 
 The viewer follows your system's light or dark appearance, and how wide the page
 is on your screen is yours to set. Both live in one settings dialog: the gear at
@@ -163,24 +173,31 @@ a reload. Rendered files keep a readable line length however wide the shell
 gets, while change and file rows, code blocks, and tables use the room. Neither
 setting touches a memory file or version record.
 
-The header navigates three screens, each at its own address:
+The header offers two screens, each at its own address; selecting a change or a
+file opens the Reader, which has its own address and a back link to where it was
+opened from.
 
-- **Changes** (`/`) lists recorded changes newest first, grouped by day: time,
-  file path, cause, `+N -M`, and the version. Filter by timespan (`24h`
+- **Changes** (`/`) lists changes newest first, grouped by day: time, file
+  path, cause, `+N -M`, and the version. A memory file with no version record
+  appears as a `new` entry dated from the filesystem and showing no version;
+  selecting it opens the file's current content. Filter by timespan (`24h`
   default, `7d`, `all`) and by path; both are carried in the address, so a
-  reload or bookmark keeps them. Selecting a change opens the Reader at that
-  recorded version.
+  reload or bookmark keeps them. Selecting a recorded change opens the Reader
+  at that recorded version.
 - **Files** (`/files?q=`) lists every memory file in the memory root, grouped
-  by directory in path order, with its line count, latest version, and last
-  change time; files without recorded changes appear too. The intro reports
-  how many files are listed (`N of M` while filtering). Selecting one opens
-  the Reader at its latest version.
+  by directory in path order, with its line count, latest version, and one
+  timestamp — the time of its last change, or its creation time for a file with
+  no recorded changes. The intro reads "Every file in your memory." and reports
+  how many files are listed (`N of M` while filtering). Selecting one opens the
+  Reader at its latest version.
 - **Reader** (`/file?path=<file>&version=<n>&from=changes|files`) renders the
   file from markdown in a `:: path` bar with the shown line count and its
   recorded versions as links, ending in `HEAD` (the current content); a past
   version is marked as historical with a return to the latest. Without
   `version`, the current content is shown. Files with no recorded versions
-  show just their content. A fenced ` ```mermaid ` block is drawn as a
+  show just their content. A `Copy markdown` button copies the shown content's
+  raw markdown — the exact source, not the rendered text — to the clipboard. A
+  fenced ` ```mermaid ` block is drawn as a
   diagram in the appearance in effect, and redrawn when you change it; an
   invalid diagram leaves its source visible with a note instead.
 

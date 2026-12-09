@@ -55,12 +55,22 @@ The `web` subcommand SHALL bind to `127.0.0.1` by default and SHALL accept a `--
 
 ### Requirement: Viewer presents each screen at its own address
 
-The viewer SHALL serve three screens at distinct addresses: Changes, Files, and the Reader (a single memory file). It SHALL show a shared navigation that marks the current screen, and `/` SHALL show the Changes screen.
+The viewer SHALL serve three screens at distinct addresses: Changes, Files, and the Reader (a single memory file). It SHALL show a shared navigation offering the Changes and Files screens and marking the one in view, and `/` SHALL show the Changes screen. The Reader SHALL have no navigation entry: it is opened from a change or a file entry, and its own back link returns to the screen it was opened from.
 
 #### Scenario: Each screen has its own address
 
 - **WHEN** the user opens the Changes, Files, or Reader address
-- **THEN** that screen is shown, and the shared navigation marks it as current
+- **THEN** that screen is shown, and the shared navigation marks the Changes and Files screens as current when they are open
+
+#### Scenario: The navigation offers no Reader entry
+
+- **WHEN** any screen is shown
+- **THEN** the shared navigation offers the Changes and Files screens and no Reader entry
+
+#### Scenario: The Reader is opened from a change or a file
+
+- **WHEN** the user selects a change or a file entry
+- **THEN** the Reader is shown at that file, with the shared navigation marking no entry as current
 
 #### Scenario: Root address lands on Changes
 
@@ -103,17 +113,22 @@ The Changes screen SHALL let the user restrict the feed to a rolling timespan an
 
 ### Requirement: Files screen shows per-file metadata
 
-Each entry in the Files screen SHALL show the file's line count, its latest recorded version, and the time of its last recorded change.
+The Files screen SHALL show, for each file, its line count, its latest recorded version, and one timestamp. A file with recorded history SHALL show the time of its last recorded change; a file with no record SHALL show the time it was created, taken from the filesystem's creation time, falling back to its last-modified time when no creation time is available.
 
 #### Scenario: Metadata for a recorded file
 
 - **WHEN** the Files screen lists a file with recorded versions
-- **THEN** its line count, latest version, and last change time are shown alongside its path
+- **THEN** its line count, latest version, and last change time are shown alongside its path, and no separate created time
 
 #### Scenario: Metadata for a file without history
 
 - **WHEN** the Files screen lists a file with no recorded versions
-- **THEN** it is listed with its line count and no version or change time
+- **THEN** it is listed with its line count and its created time taken from the filesystem, and no version or last change time
+
+#### Scenario: A file without a filesystem creation time still shows a time
+
+- **WHEN** the platform or filesystem provides no creation time for a file
+- **THEN** the file's last-modified time is shown as its created time rather than no time
 
 ### Requirement: Files screen filters by path
 
@@ -189,16 +204,26 @@ The Reader SHALL render a file at its latest version by default and SHALL offer 
 
 ### Requirement: Main page shows the changes feed newest first
 
-The Changes screen SHALL show a feed of recorded changes (time, file path, cause, and change size), ordered newest first and grouped by day, drawn from the version store.
+The Changes screen SHALL show a feed of changes, ordered newest first and grouped by day: every recorded change (time, file path, cause, change size) from the version store, and every memory file that has no version record as a `new` entry (time, file path, size) drawn from the memory root. A `new` entry shows no version and opens the file's current content.
 
 #### Scenario: Feed reflects recorded changes
 
 - **WHEN** the version store contains records for several files across several days
 - **THEN** the Changes screen lists those changes newest first with time, path, cause, and change size, under day headings
 
+#### Scenario: Unrecorded file appears as a new entry
+
+- **WHEN** the memory root contains a file that has no version record and the Changes screen is shown
+- **THEN** the feed lists it as a `new` entry with its path, its filesystem date, and its size, ordered among the recorded changes by that date
+
+#### Scenario: A new entry opens the file's current content
+
+- **WHEN** the user selects a `new` entry
+- **THEN** the Reader opens that file at its current content and offers no version strip
+
 #### Scenario: Fresh machine shows an empty state
 
-- **WHEN** the version store contains no records
+- **WHEN** the version store contains no records and the memory root contains no files
 - **THEN** the Changes screen shows an empty-state message instead of a feed and no error
 
 ### Requirement: Each file has a stable URL
@@ -605,3 +630,199 @@ Every path the viewer reports for a memory file — an index entry, a change row
 
 - **WHEN** the changes feed shows a change to that file
 - **THEN** the row's path matches the index entry's path exactly
+
+### Requirement: Reader offers copying the shown markdown
+
+The Reader SHALL offer a labelled control, reachable by keyboard with an accessible name, that copies the raw markdown of the content it is showing to the system clipboard as text. For HEAD that is the file's current content; for a past version it is that recorded version's content. The copied text SHALL be the exact source, not text reconstructed from the rendered HTML.
+
+#### Scenario: Copy the current content
+
+- **WHEN** the Reader shows a file's current content and the user activates the copy control
+- **THEN** the file's raw markdown is placed on the clipboard
+
+#### Scenario: Copy a past version
+
+- **WHEN** the Reader shows a recorded version and the user activates the copy control
+- **THEN** that version's recorded markdown is placed on the clipboard, not the file's current content
+
+#### Scenario: The exact source is copied
+
+- **WHEN** the shown content contains headings, fenced code blocks, tables, indentation, or HTML written as text
+- **THEN** the clipboard holds those characters as the source file has them, with no rendering applied
+
+#### Scenario: Copy follows the shown version
+
+- **WHEN** the user switches between HEAD and a recorded version and activates the copy control after each switch
+- **THEN** each copy holds the markdown of the version on screen at that moment
+
+#### Scenario: No content to copy
+
+- **WHEN** the Reader shows a missing file, an unreadable file, or no file selected
+- **THEN** the copy control is not offered for that content
+
+### Requirement: Copy control reports success and failure
+
+The Reader SHALL confirm a successful copy visibly, and SHALL show a clear message when the clipboard is unavailable or the browser refuses the write. A failed copy SHALL NOT be presented as an error page or leave the Reader, and SHALL leave the shown file, version, and scroll position unchanged.
+
+#### Scenario: Successful copy is confirmed
+
+- **WHEN** a copy succeeds
+- **THEN** the Reader shows a brief confirmation that the markdown was copied, and the screen otherwise stays as it was
+
+#### Scenario: Clipboard is unavailable or refused
+
+- **WHEN** the browser has no clipboard API, refuses the write, or the page is not served from a context that allows it
+- **THEN** the Reader shows a clear message that the markdown could not be copied, without an error page and with the content still readable
+
+#### Scenario: A failed copy leaves the page intact
+
+- **WHEN** a copy attempt fails
+- **THEN** the same file and version remain shown, the rest of the page keeps working, and live updates continue
+
+### Requirement: Copying the markdown keeps the viewer read-only
+
+The copy control SHALL NOT create, change, or delete any memory file or version record, and SHALL NOT widen the viewer's Content-Security-Policy or add a script source.
+
+#### Scenario: No memory is changed
+
+- **WHEN** the user copies a file's markdown
+- **THEN** no memory file or version record is created, changed, or deleted
+
+#### Scenario: The policy stays as it was
+
+- **WHEN** the page that offers the copy control is requested
+- **THEN** its Content-Security-Policy is unchanged from the rest of the viewer
+
+### Requirement: Copied markdown comes from the shown file only
+
+The raw markdown the viewer makes available for copying SHALL be resolved through the same memory-root sandbox as the rendered content, SHALL be the content of the file and version the Reader is showing, and SHALL NOT expose any path or content the Reader could not already render.
+
+#### Scenario: The sandbox still applies
+
+- **WHEN** a copy is requested for a path that escapes the memory root by traversal or by a symlink
+- **THEN** the request is refused as it is for the rendered content and no content outside the root is exposed
+
+#### Scenario: Only the shown content is available
+
+- **WHEN** the Reader shows one file or version
+- **THEN** the copy holds that content alone, not another file's content or another version's
+
+### Requirement: Files screen introduces the index in plain language
+
+The Files screen SHALL show a short, plain-language introduction above the index saying it holds every memory file, without implementation terms such as "memory directory" or "recorded changes".
+
+#### Scenario: The index has a plain-language intro
+
+- **WHEN** the Files screen is shown
+- **THEN** a one-line introduction above the list says it holds every file in the memory, in plain wording
+
+#### Scenario: The empty index stays plain
+
+- **WHEN** the memory root holds no memory files
+- **THEN** the Files screen shows a plain-language empty state without implementation terms
+
+### Requirement: Keyboard shortcuts drive the viewer
+
+The viewer SHALL provide keyboard shortcuts, ignored while a text field, select, or editable element has focus and while Control, Alt, or Meta is held. `1` and `2` switch screens; `s` opens settings; `?` opens the shortcuts help; Arrow Down and Arrow Up move the row cursor through the current list; Arrow Right opens the focused row; and Arrow Left leaves the Reader for the list it came from. With the path filter focused, the arrows leave the filter and move the row cursor.
+
+#### Scenario: Number keys switch screens
+
+- **WHEN** the user presses `1` with no editable element focused
+- **THEN** the Changes screen is shown, and pressing `2` shows the Files screen
+
+#### Scenario: Settings shortcut
+
+- **WHEN** the user presses `s` with no editable element focused
+- **THEN** the settings dialog opens
+
+#### Scenario: Row cursor moves through the list
+
+- **WHEN** the user presses Arrow Down or Arrow Up on a list screen
+- **THEN** the next or previous row gains focus — the first or last row when no row is focused — and is scrolled into view
+
+#### Scenario: Arrows leave the path filter
+
+- **WHEN** the path filter has focus on a list screen and the user presses Arrow Down or Arrow Up
+- **THEN** the filter loses focus, the first or last row gains focus, and the filter's text is unchanged
+
+#### Scenario: Arrow Left leaves the Reader
+
+- **WHEN** the Reader is shown and the user presses Arrow Left
+- **THEN** the list the file was opened from is shown again
+
+#### Scenario: Arrow Right opens the focused row
+
+- **WHEN** a row has focus on a list screen and the user presses Arrow Right
+- **THEN** the Reader opens that file
+
+#### Scenario: Typing is never hijacked
+
+- **WHEN** a text field, select, or editable element has focus and the user types one of the shortcut keys
+- **THEN** the character is entered in that element and the shortcut does not fire
+
+#### Scenario: Modifier combinations are ignored
+
+- **WHEN** the user presses a shortcut key while Control, Alt, or Meta is held
+- **THEN** the shortcut does not fire
+
+### Requirement: Shortcuts help overlay lists every shortcut
+
+The viewer SHALL offer a help overlay that lists its keyboard shortcuts, opened with `?` or from a visible control in the header, and dismissed with a close control, Escape, or a click outside it, returning focus to the control that opened it.
+
+#### Scenario: Opens with the question mark
+
+- **WHEN** the user presses `?` with no editable element focused
+- **THEN** the shortcuts help overlay opens
+
+#### Scenario: Opens from the header control
+
+- **WHEN** the user activates the header's shortcuts control
+- **THEN** the same help overlay opens
+
+#### Scenario: Every shortcut is listed
+
+- **WHEN** the help overlay is open
+- **THEN** it lists the viewer's shortcuts, including `/`, `1` and `2`, `s`, `?`, the arrow keys, `c`, and Escape
+
+#### Scenario: Dismisses and returns focus
+
+- **WHEN** the user activates the close control, presses Escape, or clicks outside the overlay
+- **THEN** it closes and focus returns to the control that opened it
+
+### Requirement: Reader copies the shown markdown with a shortcut
+
+While the Reader shows content, pressing `c` SHALL copy the shown version's raw markdown exactly as the copy control does, and SHALL be ignored while an editable element has focus or when no content is shown.
+
+#### Scenario: c copies the shown version
+
+- **WHEN** the Reader shows a file or a recorded version and the user presses `c`
+- **THEN** that version's raw markdown is placed on the clipboard
+
+#### Scenario: c does nothing without content
+
+- **WHEN** the Reader shows a missing file, an unreadable file, or no file selected and the user presses `c`
+- **THEN** nothing is copied and no error is shown
+
+#### Scenario: c inside a field types the character
+
+- **WHEN** an editable element has focus and the user types `c`
+- **THEN** the character is entered and the copy shortcut does not fire
+
+### Requirement: Reader returns to the list with the cursor restored
+
+The Reader SHALL return to the list it was opened from when the user follows its back link or presses Arrow Left, SHALL preserve that list's filter, and SHALL restore the row cursor to the row that was opened.
+
+#### Scenario: Arrow Left restores the row cursor
+
+- **WHEN** the Reader was opened from a list row and the user presses Arrow Left
+- **THEN** the origin list is shown with the same filter and that row focused again
+
+#### Scenario: The back link restores the row cursor
+
+- **WHEN** the Reader was opened from a list row and the user follows its back link
+- **THEN** the origin list is shown with the same filter and that row focused again
+
+#### Scenario: Opened without a list row
+
+- **WHEN** the Reader is opened directly, with no list row behind it, and the user presses Arrow Left or follows the back link
+- **THEN** the origin screen named by `from` is shown without a restored row and without an error
