@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 
-/// The eight memory commands, serialized as Anthropic's string enum.
+/// The nine memory commands, serialized as Anthropic's string enum.
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
@@ -13,18 +13,20 @@ pub enum Command {
     Insert,
     Delete,
     Rename,
+    Describe,
     History,
     Restore,
 }
 
 impl Command {
-    pub const ALL: [Command; 8] = [
+    pub const ALL: [Command; 9] = [
         Command::View,
         Command::Create,
         Command::StrReplace,
         Command::Insert,
         Command::Delete,
         Command::Rename,
+        Command::Describe,
         Command::History,
         Command::Restore,
     ];
@@ -38,6 +40,7 @@ impl Command {
             Command::Insert => "insert",
             Command::Delete => "delete",
             Command::Rename => "rename",
+            Command::Describe => "describe",
             Command::History => "history",
             Command::Restore => "restore",
         }
@@ -66,6 +69,7 @@ enum KnownCommand {
     Insert,
     Delete,
     Rename,
+    Describe,
     History,
     Restore,
 }
@@ -89,6 +93,7 @@ impl<'de> Deserialize<'de> for CommandArg {
             CommandInput::Known(KnownCommand::Insert) => CommandArg::Known(Command::Insert),
             CommandInput::Known(KnownCommand::Delete) => CommandArg::Known(Command::Delete),
             CommandInput::Known(KnownCommand::Rename) => CommandArg::Known(Command::Rename),
+            CommandInput::Known(KnownCommand::Describe) => CommandArg::Known(Command::Describe),
             CommandInput::Known(KnownCommand::History) => CommandArg::Known(Command::History),
             CommandInput::Known(KnownCommand::Restore) => CommandArg::Known(Command::Restore),
             CommandInput::Unknown(value) => CommandArg::Unknown(value),
@@ -115,7 +120,7 @@ impl JsonSchema for CommandArg {
 }
 
 /// The unified `memory` tool input: the flat Anthropic interface with exactly
-/// two required fields (`command`, `path`) and eight optional per-command
+/// two required fields (`command`, `path`) and nine optional per-command
 /// fields.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct MemoryArgs {
@@ -130,6 +135,8 @@ pub struct MemoryArgs {
     pub view_range: Option<[i64; 2]>,
     /// A past version number, honored by `view` and required by `restore`.
     pub version: Option<i64>,
+    /// A short description of what the file is, recorded with the version the command writes.
+    pub description: Option<String>,
 }
 
 #[cfg(test)]
@@ -140,17 +147,17 @@ mod tests {
 
     /// Structurally, Anthropic's reference schema for the `memory` tool
     /// (memory_20250818, as implemented in the Anthropic SDK helpers),
-    /// extended additively with the versioning commands: an object with
-    /// exactly these ten properties, `command` restricted to the eight-value
-    /// string enum, `path` a string, the eight per-command fields optional,
-    /// and `required` exactly ["command", "path"].
+    /// extended additively with the description and versioning commands: an
+    /// object with exactly these eleven properties, `command` restricted to
+    /// the nine-value string enum, `path` a string, the nine per-command
+    /// fields optional, and `required` exactly ["command", "path"].
     fn reference() -> serde_json::Value {
         json!({
         "type": "object",
         "properties": {
             "command": { "type": "string", "enum": [
                 "view", "create", "str_replace", "insert", "delete", "rename",
-                "history", "restore"
+                "describe", "history", "restore"
             ]},
             "path": { "type": "string" },
             "file_text": { "type": "string" },
@@ -160,7 +167,8 @@ mod tests {
             "insert_text": { "type": "string" },
             "new_path": { "type": "string" },
             "view_range": { "type": "array", "items": { "type": "integer" } },
-            "version": { "type": "integer" }
+            "version": { "type": "integer" },
+            "description": { "type": "string" }
         },
         "required": ["command", "path"]
         })
@@ -170,9 +178,9 @@ mod tests {
         serde_json::to_value(schema_for!(MemoryArgs)).unwrap()
     }
 
-    /// The command enum lists all eight commands, in tool-schema order.
+    /// The command enum lists all nine commands, in tool-schema order.
     #[test]
-    fn command_enum_lists_all_eight_commands() {
+    fn command_enum_lists_all_nine_commands() {
         let names: Vec<&str> = Command::ALL.iter().map(|c| c.as_str()).collect();
         assert_eq!(
             names,
@@ -183,6 +191,7 @@ mod tests {
                 "insert",
                 "delete",
                 "rename",
+                "describe",
                 "history",
                 "restore"
             ]
@@ -222,6 +231,7 @@ mod tests {
                 "insert",
                 "delete",
                 "rename",
+                "describe",
                 "history",
                 "restore"
             ]
@@ -252,6 +262,7 @@ mod tests {
             "new_path",
             "view_range",
             "version",
+            "description",
         ] {
             assert!(!required.contains(&optional), "{optional} must be optional");
         }

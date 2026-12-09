@@ -79,6 +79,7 @@ pub fn app(root: PathBuf) -> Router {
         .route("/api/changes", get(api_changes))
         .route("/api/files", get(api_files))
         .route("/api/file", get(api_file))
+        .route("/api/descriptions", get(api_descriptions))
         .route("/api/events", get(api_events))
         .fallback(fallback)
         .with_state(WebState {
@@ -372,6 +373,11 @@ struct FileEntry {
     latest_version: Option<u64>,
     last_changed: Option<String>,
     created: Option<String>,
+    /// The file's current description, when it has one.
+    description: Option<String>,
+    /// How many recorded versions changed the description (the initial set
+    /// counts), so the screen knows whether there is a history to unfold.
+    description_changes: u64,
 }
 
 #[derive(Serialize)]
@@ -419,6 +425,12 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     // The smallest sequence per path is the file's first recorded version.
     let mut earliest: std::collections::HashMap<&str, (u64, &str)> =
         std::collections::HashMap::new();
+    // The description in effect at the latest version, and how many versions
+    // changed it (the initial set counts), both keyed by path.
+    let mut descriptions: std::collections::HashMap<&str, Option<String>> =
+        std::collections::HashMap::new();
+    let mut description_changes: std::collections::HashMap<&str, u64> =
+        std::collections::HashMap::new();
     for change in changes {
         latest
             .entry(change.path.as_str())
@@ -431,6 +443,12 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
                 }
             })
             .or_insert((change.seq, change.recorded_at.as_str()));
+        descriptions
+            .entry(change.path.as_str())
+            .or_insert_with(|| change.description.clone());
+        if change.description_changed {
+            *description_changes.entry(change.path.as_str()).or_insert(0) += 1;
+        }
     }
 
     let mut feed: Vec<FeedEntry> = changes
@@ -486,6 +504,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             latest_version: latest_entry.map(|(seq, _)| *seq),
             last_changed: latest_entry.map(|(_, at)| (*at).to_string()),
             created,
+            description: descriptions.get(path.as_str()).cloned().flatten(),
+            description_changes: description_changes.get(path.as_str()).copied().unwrap_or(0),
             path,
         });
     }
@@ -593,6 +613,8 @@ struct FileResponse {
     /// copy control (design D1 of `add-reader-copy-markdown`): the exact
     /// source, never reconstructed from `html`.
     markdown: String,
+    /// The description in effect for the shown version, when the file has one.
+    description: Option<String>,
     /// The file's version timeline, oldest first (design D8).
     history: Vec<HistoryEntry>,
 }
@@ -692,7 +714,7 @@ async fn api_file(
     let latest_version = records.last().map(|record| record.seq);
     let history = history_of(&records);
 
-    let (version, is_current, lines, html, markdown) = match query.version.as_deref() {
+    let (version, is_current, lines, html, markdown, description) = match query.version.as_deref() {
         None => {
             let content = std::fs::read_to_string(&target.path).map_err(|error| {
                 api_error(
@@ -709,6 +731,7 @@ async fn api_file(
                 content.lines().count(),
                 markdown::render(&content),
                 content,
+                records.last().and_then(|record| record.description.clone()),
             )
         }
         Some(raw) => {
@@ -720,12 +743,14 @@ async fn api_file(
             })?;
             let record = crate::ops::record_at(&store, &state.root, &query.path, &target, version)
                 .map_err(|message| api_error(StatusCode::BAD_REQUEST, message))?;
+            let description = record.description.clone();
             (
                 Some(record.seq),
                 Some(record.seq) == latest_version,
                 record.content.lines().count(),
                 markdown::render(&record.content),
                 record.content,
+                description,
             )
         }
     };
@@ -739,9 +764,110 @@ async fn api_file(
             lines,
             html,
             markdown,
+            description,
             history,
         }),
     ))
+}
+
+#[derive(Deserialize)]
+struct DescriptionQuery {
+    path: String,
+}
+
+#[derive(Serialize)]
+struct DescriptionsResponse {
+    /// The path as the page addresses it.
+    path: String,
+    /// The versions where the description changed, newest first.
+    changes: Vec<DescriptionEntry>,
+}
+
+/// One description change (spec: `web-ui`, "Files screen unfolds a file's
+/// description history"): the version it accompanied and the description in
+/// effect after it.
+#[derive(Serialize)]
+struct DescriptionEntry {
+    seq: u64,
+    recorded_at: String,
+    cause: String,
+    description: String,
+}
+
+/// `GET /api/descriptions?path=…`: the versions where a file's description
+/// changed, newest first. Resolved through the same `paths::resolve` sandbox
+/// as the rendered content. The Files screen fetches this lazily, so the
+/// all-files index stays free of per-file description history (design:
+/// "Description history loads only when unfolded").
+async fn api_descriptions(
+    State(state): State<WebState>,
+    Query(query): Query<DescriptionQuery>,
+) -> ApiResult<DescriptionsResponse> {
+    let target = match crate::paths::resolve(&state.root, &query.path) {
+        Ok(target) => target,
+        Err(message) => return Err(api_error(StatusCode::BAD_REQUEST, message)),
+    };
+    if target.is_root {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            format!(
+                "The path {} is the memory root itself; pick a memory file",
+                query.path
+            ),
+        ));
+    }
+    let meta = match std::fs::symlink_metadata(&target.path) {
+        Ok(meta) => meta,
+        Err(_) => {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                format!("The path {} does not exist", query.path),
+            ));
+        }
+    };
+    if meta.is_dir() {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            format!("The path {} is a directory; pick a memory file", query.path),
+        ));
+    }
+    let rel = crate::ops::rel_key(&state.root, &target)
+        .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    let store = crate::versions::store_dir(&state.root);
+    let records = crate::versions::read(&store, &rel)
+        .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    Ok((
+        StatusCode::OK,
+        Json(DescriptionsResponse {
+            path: rel,
+            changes: description_history(&records),
+        }),
+    ))
+}
+
+/// The versions where a file's description changed, newest first, each with
+/// the description in effect after it. A version that left the description
+/// unchanged is skipped, so the list reads as the file's descriptions over
+/// time rather than every edit.
+fn description_history(records: &[crate::versions::Record]) -> Vec<DescriptionEntry> {
+    let mut out = Vec::new();
+    let mut previous: Option<&str> = None;
+    for record in records {
+        let current = record.description.as_deref();
+        if let Some(description) = current
+            && current != previous
+        {
+            out.push(DescriptionEntry {
+                seq: record.seq,
+                recorded_at: record.recorded_at.clone(),
+                cause: record.cause.clone(),
+                description: description.to_string(),
+            });
+        }
+        previous = current;
+    }
+    out.reverse();
+    out
 }
 
 #[cfg(test)]
@@ -1743,6 +1869,156 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_files_carries_the_latest_description_and_change_count() {
+        let home = temp_dir("web-files-descriptions");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.md"), "one\n").unwrap();
+        std::fs::write(root.join("plain.md"), "p\n").unwrap();
+        // Records written directly with distinct timestamps, so the newest is
+        // unambiguous (same-second records tie on sequence, an existing quirk).
+        let store = crate::versions::store_dir(&root);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(
+            store.join(format!("{}.jsonl", crate::versions::encode_key("notes.md"))),
+            concat!(
+                r#"{"path":"notes.md","seq":1,"content":"one\n","cause":"create","recorded_at":"2027-01-01T10:00:00Z","description":"What notes.md is"}"#,
+                "\n",
+                r#"{"path":"notes.md","seq":2,"content":"one\n","cause":"describe","recorded_at":"2027-01-05T12:30:00Z","description":"What notes.md really is"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/files");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let files = json["files"].as_array().unwrap();
+        let notes = files
+            .iter()
+            .find(|file| file["path"] == "notes.md")
+            .unwrap();
+        assert_eq!(notes["description"], "What notes.md really is", "{json}");
+        assert_eq!(notes["description_changes"], 2, "set then changed: {json}");
+        let plain = files
+            .iter()
+            .find(|file| file["path"] == "plain.md")
+            .unwrap();
+        assert_eq!(plain["description"], serde_json::Value::Null, "{json}");
+        assert_eq!(plain["description_changes"], 0, "{json}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_descriptions_returns_changes_newest_first() {
+        let home = temp_dir("web-descriptions");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let mut create = memory_args("create", "/memories/notes.md", "one\n");
+        create.description = Some("first".to_string());
+        crate::ops::run(&root, &create).unwrap();
+        // An edit that inherits the description: not a description change.
+        let mut edit = memory_args("str_replace", "/memories/notes.md", "");
+        edit.old_str = Some("one".to_string());
+        edit.new_str = Some("two".to_string());
+        crate::ops::run(&root, &edit).unwrap();
+        let mut describe = memory_args("describe", "/memories/notes.md", "");
+        describe.description = Some("second".to_string());
+        crate::ops::run(&root, &describe).unwrap();
+        let content_before = std::fs::read_to_string(root.join("notes.md")).unwrap();
+        let port = spawn_app(root.clone()).await;
+
+        let (status, body) = http_get(port, "/api/descriptions?path=notes.md");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let changes = json["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 2, "only the description changes: {json}");
+        assert_eq!(changes[0]["description"], "second", "newest first: {json}");
+        assert_eq!(changes[0]["seq"], 3, "{json}");
+        assert_eq!(changes[1]["description"], "first", "{json}");
+        assert_eq!(changes[1]["seq"], 1, "{json}");
+
+        // The viewer is read-only: fetching a description history writes
+        // nothing.
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.md")).unwrap(),
+            content_before
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn served_assets_carry_the_description_controls() {
+        let root = root::root_in(&temp_dir("web-description-assets"));
+        let port = spawn_app(root).await;
+
+        let (status, js) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{js}");
+        for marker in [
+            "function fileEntry",
+            "function toggleHistory",
+            "function loadHistory",
+            "function renderHistory",
+            "/api/descriptions?path=",
+            "description_changes",
+            "twisty",
+        ] {
+            assert!(js.contains(marker), "app.js carries `{marker}`");
+        }
+        assert!(
+            !js.contains("function fileRow"),
+            "the old decorative-only row builder is replaced"
+        );
+
+        let (status, css) = http_get(port, "/app.css");
+        assert_eq!(status, 200, "{css}");
+        for marker in [".twisty", ".twisty.static", ".history", ".row-wrap"] {
+            assert!(css.contains(marker), "app.css carries `{marker}`");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_descriptions_refuses_escaping_and_missing_paths() {
+        let home = temp_dir("web-descriptions-refuse");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(home.join("secrets.txt"), "classified\n").unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/descriptions?path=../secrets.txt");
+        assert_ne!(status, 200, "{body}");
+        assert!(body.contains("outside the memory root"), "{body}");
+        assert!(!body.contains("classified"), "{body}");
+
+        let (status, body) = http_get(port, "/api/descriptions?path=gone.md");
+        assert_eq!(status, 404, "{body}");
+        assert!(body.contains("gone.md"), "{body}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_file_carries_the_shown_versions_description() {
+        let home = temp_dir("web-file-description");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let mut create = memory_args("create", "/memories/notes.md", "one\n");
+        create.description = Some("first".to_string());
+        crate::ops::run(&root, &create).unwrap();
+        let mut edit = memory_args("str_replace", "/memories/notes.md", "");
+        edit.old_str = Some("one".to_string());
+        edit.new_str = Some("two".to_string());
+        edit.description = Some("second".to_string());
+        crate::ops::run(&root, &edit).unwrap();
+        let port = spawn_app(root).await;
+
+        let (_, body) = http_get(port, "/api/file?path=notes.md");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["description"], "second", "the latest: {json}");
+
+        let (_, body) = http_get(port, "/api/file?path=notes.md&version=1");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["description"], "first", "the shown version's: {json}");
+    }
+
     fn memory_args(command: &str, path: &str, file_text: &str) -> crate::args::MemoryArgs {
         crate::args::MemoryArgs {
             command: serde_json::from_str(&format!("\"{command}\"")).unwrap(),
@@ -1755,6 +2031,7 @@ mod tests {
             new_path: None,
             view_range: None,
             version: None,
+            description: None,
         }
     }
 }

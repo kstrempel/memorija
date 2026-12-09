@@ -24,6 +24,11 @@ var state = {
   filesView: null,
   filesList: null,
   filesCount: null,
+  // Files screen: the paths whose description history is unfolded, and the
+  // fetched history per path (spec: Files screen unfolds a file's description
+  // history).
+  openHistory: {},
+  historyData: {},
   reader: null,
   readerBody: null,
   readerLines: null,
@@ -739,6 +744,11 @@ function render() {
   if (state.route.name !== "changes" && state.route.name !== "files") {
     state.pendingRowFocus = null;
   }
+  if (state.route.name !== "files") {
+    // Leaving the Files screen drops its unfolded description histories.
+    state.openHistory = {};
+    state.historyData = {};
+  }
   // Drop the previous screen's rebuild hooks before the new screen claims them.
   state.changesFeed = null;
   state.filesList = null;
@@ -1347,7 +1357,7 @@ function renderFilesList() {
     );
     var rows = element("div", "rows");
     groups.get(directory).forEach(function (file) {
-      rows.appendChild(fileRow(file));
+      rows.appendChild(fileEntry(file));
     });
     list.appendChild(rows);
   });
@@ -1366,18 +1376,49 @@ function updateFilesCount(shown, total, filter) {
     : total + noun;
 }
 
-// One file row: path on the left, line count / version / created date / last
-// change as the right cluster. The created date is the file's first recorded
+// One Files entry: a row (the `▸` disclosure, then a link holding the path and
+// its description, and the right cluster) plus the description-history panel
+// the disclosure unfolds. The created date is the file's first recorded
 // version when it has history, otherwise the filesystem's; when the two dates
-// are the same instant, one stamp carries both (design D5). It opens the
-// Reader at the file's latest version; the `▸` marker is decorative CSS.
-function fileRow(file) {
+// are the same instant, one stamp carries both (design D5). The link opens the
+// Reader at the file's latest version.
+function fileEntry(file) {
+  var entry = element("div", "entry");
+  var wrap = element("div", "row-wrap");
+
+  // The disclosure is offered only when the description changed across
+  // versions; a file that never had one keeps a static marker.
+  var hasHistory = (file.description_changes || 0) >= 2;
+  var twisty;
+  if (hasHistory) {
+    twisty = element("button", "twisty");
+    twisty.type = "button";
+    twisty.setAttribute(
+      "aria-expanded",
+      state.openHistory[file.path] ? "true" : "false"
+    );
+    twisty.setAttribute("aria-label", "Description history for " + file.path);
+    twisty.addEventListener("click", function () {
+      toggleHistory(file.path, entry, twisty);
+    });
+  } else {
+    twisty = element("span", "twisty static");
+    twisty.setAttribute("aria-hidden", "true");
+  }
+  wrap.appendChild(twisty);
+
   var row = link(
     "/file?path=" + encodeURIComponent(file.path) + "&from=files",
     "",
     "row file-row"
   );
-  row.appendChild(element("span", "file", file.path));
+  var name = element("span", "file");
+  name.appendChild(element("span", "path", file.path));
+  if (file.description) {
+    name.appendChild(element("span", "desc", file.description));
+  }
+  row.appendChild(name);
+
   var meta = element("span", "meta");
   var count =
     file.lines === null
@@ -1407,7 +1448,104 @@ function fileRow(file) {
     );
   }
   row.appendChild(meta);
-  return row;
+  wrap.appendChild(row);
+  entry.appendChild(wrap);
+
+  if (hasHistory) {
+    var panel = element("div", "history");
+    panel.hidden = !state.openHistory[file.path];
+    entry.appendChild(panel);
+    if (state.openHistory[file.path]) {
+      if (state.historyData[file.path]) {
+        renderHistory(panel, state.historyData[file.path]);
+      } else {
+        loadHistory(file.path, panel);
+      }
+    }
+  }
+  return entry;
+}
+
+// Fold or unfold a file's description-history panel (spec: Files screen unfolds
+// a file's description history). The history is fetched on first open.
+function toggleHistory(path, entry, twisty) {
+  var open = !state.openHistory[path];
+  state.openHistory[path] = open;
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  var panel = entry.querySelector(".history");
+  if (!panel) {
+    return;
+  }
+  panel.hidden = !open;
+  if (open && !state.historyData[path]) {
+    loadHistory(path, panel);
+  }
+}
+
+// Fetch a file's description history once, on first unfold, and cache it
+// (spec: Description history loads only when unfolded).
+function loadHistory(path, panel) {
+  panel.textContent = "";
+  panel.appendChild(element("p", "loading", "Loading description history…"));
+  fetch("/api/descriptions?path=" + encodeURIComponent(path))
+    .then(function (response) {
+      return response.json();
+    })
+    .then(function (data) {
+      if (data.error) {
+        panel.textContent = "";
+        panel.appendChild(element("p", "loading", data.error));
+        return;
+      }
+      state.historyData[path] = data.changes || [];
+      renderHistory(panel, state.historyData[path]);
+    })
+    .catch(function (error) {
+      panel.textContent = "";
+      panel.appendChild(
+        element("p", "loading", "Cannot reach the viewer: " + error)
+      );
+    });
+}
+
+// The versions where the description changed, newest first, the current one
+// marked (spec: Files screen unfolds a file's description history).
+function renderHistory(panel, changes) {
+  panel.textContent = "";
+  if (!changes || changes.length === 0) {
+    panel.appendChild(element("p", "loading", "No description history."));
+    return;
+  }
+  var cap = element("div", "cap");
+  cap.textContent =
+    "Description history — " +
+    changes.length +
+    (changes.length === 1 ? " change" : " changes");
+  panel.appendChild(cap);
+
+  var tl = element("div", "tl");
+  changes.forEach(function (change, index) {
+    var version = element("span", "v", "v" + change.seq);
+    if (index === 0) {
+      version.className = "v current";
+    }
+    tl.appendChild(version);
+    tl.appendChild(
+      element(
+        "span",
+        "t",
+        change.recorded_at.slice(0, 10) + " " + change.recorded_at.slice(11, 16)
+      )
+    );
+    tl.appendChild(element("span", "c", change.cause));
+    var description = element("span", "d", change.description);
+    if (index === 0) {
+      description.appendChild(document.createTextNode(" "));
+      description.appendChild(element("em", null, "current"));
+    }
+    tl.appendChild(description);
+  });
+  panel.appendChild(tl);
 }
 
 // The Reader's address for a file, an optional version, and its origin
@@ -1670,8 +1808,15 @@ function renderReaderData(result) {
 function renderFileBar(slot, data) {
   var bar = element("div", "file-bar");
   var name = element("span", "name");
-  name.appendChild(element("span", "sig", "::"));
-  name.appendChild(element("span", "path", data.path));
+  var nameLine = element("span", "name-line");
+  nameLine.appendChild(element("span", "sig", "::"));
+  nameLine.appendChild(element("span", "path", data.path));
+  name.appendChild(nameLine);
+  // The shown version's description sits under the path (spec: Reader shows
+  // the file's description).
+  if (data.description) {
+    name.appendChild(element("span", "desc", data.description));
+  }
   bar.appendChild(name);
 
   var versions = element("div", "versions");
@@ -1781,6 +1926,22 @@ function applyPush(changes, files) {
   }
 
   if (state.route.name === "files" && state.filesList) {
+    // An unfolded description history refreshes only when its file's
+    // description moved, so an unrelated edit leaves the open panel alone.
+    Object.keys(state.openHistory).forEach(function (path) {
+      if (!state.openHistory[path]) {
+        return;
+      }
+      var entry = files.filter(function (file) {
+        return file.path === path;
+      })[0];
+      var known = state.historyData[path];
+      var shown = known && known.length > 0 ? known[0].description : null;
+      var now = entry ? entry.description : null;
+      if (shown !== now) {
+        delete state.historyData[path];
+      }
+    });
     renderFilesList();
   }
 
