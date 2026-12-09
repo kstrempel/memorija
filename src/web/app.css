@@ -628,7 +628,7 @@ h2 {
 .timeline .tl { font-size: 0.78rem; overflow-x: auto; }
 .timeline .tl-row {
   display: grid;
-  grid-template-columns: 3.5rem 11rem 9ch 8ch minmax(0, 1fr);
+  grid-template-columns: 3.5rem 11rem 9ch 8ch minmax(0, 1.6fr) minmax(0, 1fr);
   gap: 0.25rem 0.8rem;
   align-items: baseline;
   padding: 0.15rem 0;
@@ -649,6 +649,12 @@ h2 {
 .timeline .tl .size .added { color: var(--ok); }
 .timeline .tl .size .removed { color: var(--bad); }
 .timeline .tl .d { color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.timeline .tl .m {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .row .when {
   color: var(--muted);

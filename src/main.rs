@@ -56,6 +56,11 @@ the Files screen and on directory listings. Set it with `describe` (path + descr
 pass `description` on `create`, `str_replace`, or `insert`; a mutation that omits it keeps \
 the file's current description. Descriptions are recorded with versions, so a file's earlier \
 descriptions remain in its history. \
+MESSAGES - Every change carries a short `message` of what it did, shown with the version \
+timeline so the user can see why a file changed. `create`, `str_replace`, `insert`, and \
+`restore` require a `message`: a single line of a few words on what changed and why (for \
+example `logged the favicon fix`), not a restatement of the content. `describe` uses its \
+`description` instead. \
 VERSIONS - Every change to a memory file (`create`, `str_replace`, `insert`, `restore`) is \
 recorded as a numbered version. `history` shows a file's change timeline (version, time, \
 cause, change summary). `view` with `version: N` reads the file's past content as of \

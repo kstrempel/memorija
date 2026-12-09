@@ -25,6 +25,9 @@ back up or edit by hand.
 - **Per-file descriptions** — an optional one-line description records what a
   file is for. It is carried with each version, so `list`, directory listings,
   the Files screen, and `history` all say what a file holds.
+- **Per-change messages** — `create`, `str_replace`, `insert`, and `restore`
+  require a short one-line `message` saying what the change did, shown with the
+  version timeline. Unlike a description, a message is never inherited.
 - **Sandboxed paths** — every path is resolved inside the memory root;
   `..` traversal and symlinks that lead outside are refused.
 - **Web viewer** — `memorija web` opens a local, read-only viewer with three
@@ -126,8 +129,8 @@ memorija help [command]
 - `--host` / `--port` only apply to `--http`; mixing them with `--stdio` is a usage error
 - `list` — print a recursive listing of every memory file, with line counts, version ranges, and each file's description when it has one
 - `show <file> [version]` — print one memory file's content, optionally as of a past version; renders as styled markdown on a terminal, raw when piped, overridable with `--raw` or `--render`
-- `versions <file>` — print a file's version timeline (number, UTC timestamp, cause), oldest first
-- `changes [timespan]` — print a global change log across all files, newest first; `timespan` is `24h`-style durations, a `YYYY-MM-DD` date, a `START..END` date range, or `all` (default: last 7 days)
+- `versions <file>` — print a file's version timeline (number, UTC timestamp, cause, message), oldest first
+- `changes [timespan]` — print a global change log across all files, newest first, each line ending with the change's message; `timespan` is `24h`-style durations, a `YYYY-MM-DD` date, a `START..END` date range, or `all` (default: last 7 days)
 - All four inspection commands are read-only: they never create or seed the memory root or the version store
 - `memorija help` shows the tool's purpose, version, build date, and usage
 - Invalid invocations exit non-zero and never create the memory root
@@ -220,8 +223,8 @@ opened from.
   invalid diagram leaves its source visible with a note instead.
 
 The `▸` disclosure on either list unfolds a file's version timeline: newest
-first, each row the version, time, cause, `+N -M`, and the description when
-that version changed it, the latest marked current. Each row links to that
+first, each row the version, time, cause, `+N -M`, the change's message, and the
+description when that version changed it, the latest marked current. Each row links to that
 version in the Reader. The timeline is derived from the change feed the page
 already holds, so unfolding fetches nothing extra.
 
@@ -250,24 +253,28 @@ and optional.
 | Command       | Required fields | Effect |
 |---------------|-----------------|--------|
 | `view`        | `path`          | List a directory (recursively, with line counts) or read a file, optionally limited by `view_range`; with `version`, read a past version instead |
-| `create`      | `path`, `file_text` | Write or overwrite a file (missing parent directories are created) |
-| `str_replace` | `path`, `old_str`, `new_str` | Replace a unique occurrence (omit `new_str` to delete the matched text) |
-| `insert`      | `path`, `insert_line`, `insert_text` | Insert text after a line number (0 prepends) |
+| `create`      | `path`, `file_text`, `message` | Write or overwrite a file (missing parent directories are created) |
+| `str_replace` | `path`, `old_str`, `new_str`, `message` | Replace a unique occurrence (omit `new_str` to delete the matched text) |
+| `insert`      | `path`, `insert_line`, `insert_text`, `message` | Insert text after a line number (0 prepends) |
 | `delete`      | `path`          | Delete a file or directory |
 | `rename`      | `path`, `new_path` | Move or rename |
 | `describe`    | `path`, `description` | Set a file's description alone, recording a version whose content is unchanged |
 | `history`     | `path`          | Show a file's version timeline |
-| `restore`     | `path`, `version` | Revert a file to a past version by recording a new one |
+| `restore`     | `path`, `version`, `message` | Revert a file to a past version by recording a new one |
 
 `create`, `str_replace`, and `insert` also accept an optional `description`;
 when it is omitted, the recorded version keeps the file's current description.
+
+`create`, `str_replace`, `insert`, and `restore` require a `message`: a single
+non-empty line saying what the change did, recorded with the version and shown
+in the timeline. `describe` takes no message — its `description` is the note.
 
 ## Versioning
 
 Every change to a memory file (`create`, `str_replace`, `insert`, and
 `restore` itself) appends an immutable version record capturing the path, the
-full resulting content, the causing command, the description in effect, and a
-timestamp. Records live in
+full resulting content, the causing command, the message, the description in
+effect, and a timestamp. Records live in
 a store beside the memory root, `~/.memorija/versions/` — never inside the
 visible memory tree, so listings and containment rules are unaffected. The
 store is JSON Lines, one version per line per path, retained even after the
@@ -275,8 +282,8 @@ file is deleted or renamed.
 
 - **`history`** returns a file's timeline, oldest first: version number,
   timestamp, cause (`create`, `str_replace`, `insert`, `describe`, or
-  `restore`), the description in effect, and a compact change summary against
-  the previous version.
+  `restore`), the message, the description in effect, and a compact change
+  summary against the previous version.
 - **`view`** with `version: N` reads the file's content as of version N, with
   true line numbers; unknown versions name the available range.
 - **`restore`** with `version: N` reverts the file's content and description to
@@ -349,6 +356,11 @@ version carrying it. The all-files index carries only each file's latest
 description; the per-version descriptions live on the change feed, and the
 viewer derives a file's version timeline from that feed, so unfolding makes no
 per-file request.
+
+The optional `message` field is per change and never inherited: the mutating
+commands require one and write it, `describe` writes none, and the change feed
+carries each version's own message to the timeline. A record written before
+messages existed reads as having none, so an older store keeps working.
 
 A file's latest version is its **highest recorded version number**, never a
 position in the change feed: `recorded_at` has one-second resolution and the

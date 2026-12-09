@@ -120,8 +120,7 @@ impl JsonSchema for CommandArg {
 }
 
 /// The unified `memory` tool input: the flat Anthropic interface with exactly
-/// two required fields (`command`, `path`) and nine optional per-command
-/// fields.
+/// two required fields (`command`, `path`) and ten optional per-command fields.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 pub struct MemoryArgs {
     pub command: CommandArg,
@@ -137,6 +136,8 @@ pub struct MemoryArgs {
     pub version: Option<i64>,
     /// A short description of what the file is, recorded with the version the command writes.
     pub description: Option<String>,
+    /// A short note of what this change did, recorded with the version the command writes; required by `create`, `str_replace`, `insert`, and `restore`.
+    pub message: Option<String>,
 }
 
 #[cfg(test)]
@@ -147,10 +148,10 @@ mod tests {
 
     /// Structurally, Anthropic's reference schema for the `memory` tool
     /// (memory_20250818, as implemented in the Anthropic SDK helpers),
-    /// extended additively with the description and versioning commands: an
-    /// object with exactly these eleven properties, `command` restricted to
-    /// the nine-value string enum, `path` a string, the nine per-command
-    /// fields optional, and `required` exactly ["command", "path"].
+    /// extended additively with the description, message and versioning
+    /// commands: an object with exactly these twelve properties, `command`
+    /// restricted to the nine-value string enum, `path` a string, the ten
+    /// per-command fields optional, and `required` exactly ["command", "path"].
     fn reference() -> serde_json::Value {
         json!({
         "type": "object",
@@ -168,7 +169,8 @@ mod tests {
             "new_path": { "type": "string" },
             "view_range": { "type": "array", "items": { "type": "integer" } },
             "version": { "type": "integer" },
-            "description": { "type": "string" }
+            "description": { "type": "string" },
+            "message": { "type": "string" }
         },
         "required": ["command", "path"]
         })
@@ -263,6 +265,7 @@ mod tests {
             "view_range",
             "version",
             "description",
+            "message",
         ] {
             assert!(!required.contains(&optional), "{optional} must be optional");
         }

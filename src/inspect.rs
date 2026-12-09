@@ -347,6 +347,8 @@ pub struct ChangeRecord {
     pub description: Option<String>,
     /// Whether this version changed the description against the previous one.
     pub description_changed: bool,
+    /// What this change did, when its record carries a message.
+    pub message: Option<String>,
 }
 
 /// The structured store scan behind `changes` (design D5): every recorded
@@ -420,6 +422,7 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
                 removed,
                 description: record.description.clone(),
                 description_changed: record.description.as_deref() != previous_description,
+                message: record.message.clone(),
             });
         }
     }
@@ -434,26 +437,28 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
 }
 
 /// The `changes` global log: the shared structured scan (design D5) printed
-/// as date, time, path, cause, and the `+N -M` line-count summary.
+/// as date, time, path, cause, and the `+N -M` line-count summary, with the
+/// change's message appended last (empty when the record has none).
 fn changes(root: &Path, timespan: Option<&Timespan>) -> Result<String, String> {
     let mut out = String::new();
     for record in scan_changes(root, timespan)? {
         out.push_str(&format!(
-            "{} {}\t{}\t{}\t+{} -{}\n",
+            "{} {}\t{}\t{}\t+{} -{}\t{}\n",
             &record.recorded_at[..10],
             &record.recorded_at[11..19],
             record.path,
             record.cause,
             record.added,
-            record.removed
+            record.removed,
+            record.message.as_deref().unwrap_or("")
         ));
     }
     Ok(out)
 }
 
 /// The output of `versions`: the file's version records as a table of
-/// version, UTC timestamp, and cause, oldest first; `no memories yet` on a
-/// fresh machine.
+/// version, UTC timestamp, cause, and message, oldest first; `no memories yet`
+/// on a fresh machine.
 fn versions_output(root: &Path, file: &str) -> Result<String, String> {
     match inspect_root(root) {
         MemoryRoot::Missing(_) => Ok("no memories yet\n".to_string()),
@@ -478,8 +483,11 @@ fn versions_table(root: &Path, file: &str) -> Result<String, String> {
     let mut out = String::new();
     for record in &records {
         out.push_str(&format!(
-            "v{}\t{}\t{}\n",
-            record.seq, record.recorded_at, record.cause
+            "v{}\t{}\t{}\t{}\n",
+            record.seq,
+            record.recorded_at,
+            record.cause,
+            record.message.as_deref().unwrap_or("")
         ));
     }
     Ok(out)
@@ -628,6 +636,7 @@ mod tests {
             view_range: None,
             version: None,
             description: None,
+            message: Some("test change".to_string()),
         }
     }
 
@@ -731,7 +740,7 @@ mod tests {
         let v2 = out.find("v2").expect("v2 row");
         let v3 = out.find("v3").expect("v3 row");
         assert!(v1 < v2 && v2 < v3, "oldest first: {out}");
-        // Version, UTC timestamp, cause per row.
+        // Version, UTC timestamp, cause, message per row.
         assert!(out.contains("v1\t") && out.contains("v3\t"), "{out}");
         let v1_row = &out[v1..v2];
         assert!(v1_row.contains("create"), "shows the cause: {v1_row}");
@@ -739,6 +748,52 @@ mod tests {
             v1_row[3..].starts_with("20") && v1_row.contains('T') && v1_row.contains('Z'),
             "shows a UTC timestamp: {v1_row}"
         );
+    }
+
+    #[test]
+    fn versions_table_shows_each_change_message() {
+        let home = temp_dir("inspect-versions-messages");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let mut first = memory_args("create", "/memories/notes.md", "one\n");
+        first.message = Some("created notes".to_string());
+        ops::run(&root, &first).unwrap();
+        let mut second = memory_args("create", "/memories/notes.md", "two\n");
+        second.message = Some("changed the value".to_string());
+        ops::run(&root, &second).unwrap();
+
+        let out = versions_table(&root, "notes.md").unwrap();
+        assert!(out.contains("\tcreated notes"), "{out}");
+        assert!(out.contains("\tchanged the value"), "{out}");
+    }
+
+    #[test]
+    fn versions_table_shows_no_message_when_a_record_has_none() {
+        let home = temp_dir("inspect-versions-no-message");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        std::fs::write(root.join("old.md"), "one\n").unwrap();
+        let store = crate::versions::store_dir(&root);
+        std::fs::create_dir_all(&store).unwrap();
+        // A record written before messages existed.
+        std::fs::write(
+            store.join(format!("{}.jsonl", crate::versions::encode_key("old.md"))),
+            concat!(
+                r#"{"path":"old.md","seq":1,"content":"one\n","cause":"create","recorded_at":"2027-01-01T10:00:00Z"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let out = versions_table(&root, "old.md").unwrap();
+        let line = out.lines().next().unwrap();
+        let columns: Vec<&str> = line.split('\t').collect();
+        assert_eq!(
+            columns.len(),
+            4,
+            "version / timestamp / cause / message: {line}"
+        );
+        assert!(columns[3].is_empty(), "no message content: {line}");
     }
 
     #[test]
@@ -937,16 +992,36 @@ mod tests {
         // Newest first, with same-second records stable on path then seq.
         let order = [a_edit, c1, c2, b, a_create];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "ordered rows: {out}");
-        // Date, time, path, cause, summary columns on every line.
+        // Date, time, path, cause, summary, message columns on every line.
         for line in out.lines() {
             let columns: Vec<&str> = line.split('\t').collect();
             assert_eq!(
                 columns.len(),
-                4,
-                "date time / path / cause / summary: {line}"
+                5,
+                "date time / path / cause / summary / message: {line}"
             );
             assert!(columns[0].contains(' ') && columns[0].len() == 19, "{line}");
+            assert!(
+                columns[4].is_empty(),
+                "these records carry no message: {line}"
+            );
         }
+    }
+
+    #[test]
+    fn changes_log_shows_each_change_message() {
+        let home = temp_dir("inspect-changes-messages");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let mut created = memory_args("create", "/memories/notes.md", "one\n");
+        created.message = Some("created notes".to_string());
+        ops::run(&root, &created).unwrap();
+
+        let out = changes_output(&root, Some(&Timespan::All)).unwrap();
+        assert!(
+            out.contains("notes.md\tcreate\t+1 -0\tcreated notes"),
+            "{out}"
+        );
     }
 
     #[test]

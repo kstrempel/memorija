@@ -1334,6 +1334,14 @@ function renderTimeline(panel, changes, from) {
     size.appendChild(element("span", "added", "+" + change.added));
     size.appendChild(element("span", "removed", "-" + change.removed));
     row.appendChild(size);
+    // The change's message, when its record carries one (spec: the message
+    // appears in the timeline). A version without one shows none.
+    var message = element("span", "m");
+    if (change.message) {
+      message.textContent = change.message;
+      message.title = change.message;
+    }
+    row.appendChild(message);
     var description = element("span", "d");
     if (change.description_changed && change.version_description) {
       description.textContent = change.version_description;
@@ -1969,8 +1977,10 @@ function versionChip(data, entry) {
   return chip;
 }
 
+// The tooltip for a version chip or timeline link: the change's message first
+// when it has one, then its time, cause and size.
 function versionTitle(entry) {
-  return (
+  var base =
     entry.recorded_at +
     " · " +
     entry.cause +
@@ -1978,8 +1988,8 @@ function versionTitle(entry) {
     entry.added +
     " -" +
     entry.removed +
-    ")"
-  );
+    ")";
+  return entry.message ? entry.message + " — " + base : base;
 }
 
 // The collapse control (design D3, D4): a native disclosure whose summary reads

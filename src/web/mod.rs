@@ -408,6 +408,9 @@ struct FeedEntry {
     /// Whether this version changed the file's description (design D2), so a
     /// timeline row shows the description only where it moved.
     description_changed: bool,
+    /// What this change did, when its record carries a message (design D2),
+    /// shown on the unfolded timeline's row and in its tooltip.
+    message: Option<String>,
 }
 
 /// One memory file in the all-files index (design D4): its path, line count,
@@ -515,6 +518,7 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             // unfolded timeline (design D2).
             version_description: change.description.clone(),
             description_changed: change.description_changed,
+            message: change.message.clone(),
         })
         .collect();
 
@@ -556,6 +560,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
                 description: None,
                 version_description: None,
                 description_changed: false,
+                // A `new` entry has no recorded change, so no message.
+                message: None,
             });
         }
         files.push(FileEntry {
@@ -1560,6 +1566,37 @@ mod tests {
         assert_eq!(plain["description_changed"], false, "{json}");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_changes_carries_each_changes_message() {
+        let home = temp_dir("web-changes-messages");
+        let root = root::root_in(&home);
+        crate::root::ensure(&root).unwrap();
+        let mut create = memory_args("create", "/memories/notes.md", "one\n");
+        create.message = Some("created notes".to_string());
+        crate::ops::run(&root, &create).unwrap();
+        let mut edit = memory_args("str_replace", "/memories/notes.md", "");
+        edit.old_str = Some("one".to_string());
+        edit.new_str = Some("two".to_string());
+        edit.message = Some("changed the value".to_string());
+        crate::ops::run(&root, &edit).unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let changes = json["changes"].as_array().expect("a changes array");
+        let first = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 1)
+            .unwrap();
+        let second = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 2)
+            .unwrap();
+        assert_eq!(first["message"], "created notes", "{json}");
+        assert_eq!(second["message"], "changed the value", "{json}");
+    }
+
     #[test]
     fn created_stamp_prefers_creation_and_falls_back_to_modification() {
         use std::time::{Duration, UNIX_EPOCH};
@@ -2211,6 +2248,10 @@ mod tests {
             "group-row",
             "version_description",
             "description_changed",
+            // The timeline row and tooltip name the change's message (spec:
+            // the message appears in the timeline).
+            "change.message",
+            "function versionTitle",
             // The disclosure is active for any recorded version (task 6.1).
             "latest_version !== null",
             // The row's latest version is the file's highest recorded version,
@@ -2284,6 +2325,7 @@ mod tests {
             view_range: None,
             version: None,
             description: None,
+            message: Some("test change".to_string()),
         }
     }
 }

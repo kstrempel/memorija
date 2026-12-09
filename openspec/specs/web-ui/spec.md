@@ -192,6 +192,11 @@ The Reader SHALL render a file at its latest version by default and SHALL offer 
 - **WHEN** the Reader opens a file with recorded versions
 - **THEN** its recorded versions are offered for selection, with the latest one selected
 
+#### Scenario: A version control names its change
+
+- **WHEN** a version offered for selection carries a message
+- **THEN** that version's control names the message when the user inspects it, and a version without a message shows its cause and change size instead
+
 #### Scenario: Past version is rendered
 
 - **WHEN** the user selects a past version
@@ -859,17 +864,22 @@ The Reader SHALL return to the list it was opened from when the user follows its
 
 ### Requirement: A file's disclosure unfolds its version timeline
 
-On the Changes and Files screens, a file's disclosure control SHALL unfold that file's recorded changes as a timeline, newest first: version, time, cause, change size, and the description when that version changed it, the latest version marked current. The control SHALL be keyboard-operable, and Space SHALL toggle the selected row's timeline. The control SHALL NOT prevent the path from opening the Reader, and a file with no recorded version SHALL show a static marker instead.
+On the Changes and Files screens, a file's disclosure control SHALL unfold that file's recorded changes as a timeline, newest first: version, time, cause, change size, message, and the description when that version changed it, the latest version marked current. The control SHALL be keyboard-operable, and Space SHALL toggle the selected row's timeline. The control SHALL NOT prevent the path from opening the Reader, and a file with no recorded version SHALL show a static marker instead.
 
 #### Scenario: Unfolding a file's timeline
 
 - **WHEN** the user activates the disclosure control on a file with three versions
-- **THEN** the panel lists those versions newest first, each with version, time, cause, and change size, the latest marked current
+- **THEN** the panel lists those versions newest first, each with version, time, cause, change size, and message, the latest marked current
+
+#### Scenario: The message appears in the timeline
+
+- **WHEN** a version in the timeline carries a message
+- **THEN** that row shows the message, and a version without one shows no message
 
 #### Scenario: A single-version file still unfolds
 
 - **WHEN** the user activates the disclosure control on a file with one version
-- **THEN** the panel shows that version with its time, cause, and change size
+- **THEN** the panel shows that version with its time, cause, change size, and message
 
 #### Scenario: The description appears in the timeline
 
