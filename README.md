@@ -77,8 +77,10 @@ Every release also publishes `SHA256SUMS`; check a download with
 `shasum -a 256 -c SHA256SUMS` (macOS).
 
 The archives are unsigned — no code signing, notarization, or Authenticode. The
-Linux binary needs glibc 2.35 or newer (it is built on Ubuntu 22.04); on macOS,
-if Gatekeeper refuses the binary, clear the download's quarantine flag with
+Linux binary needs glibc 2.39 or newer and a libstdc++ from GCC 13 or newer
+(Ubuntu 24.04, Debian 13, Fedora 40 and newer), because the local embedding
+model's ONNX Runtime is built against them; on macOS, if Gatekeeper refuses the
+binary, clear the download's quarantine flag with
 `xattr -d com.apple.quarantine ./memorija`.
 
 From source, with a current Rust toolchain (edition 2024):
@@ -513,8 +515,9 @@ Specs and change history live under [`openspec/`](openspec/). See
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`,
 the test suite on Ubuntu, macOS and Windows, and a release build for each
-supported target — `x86_64-unknown-linux-gnu` (on `ubuntu-22.04`, for the glibc
-floor), `aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`. macOS is supported
+supported target — `x86_64-unknown-linux-gnu` (on `ubuntu-24.04`; see
+[Linux builds and the ONNX Runtime floor](#linux-builds-and-the-onnx-runtime-floor)),
+`aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`. macOS is supported
 on Apple silicon only: Intel macOS has no prebuilt ONNX Runtime (which the local
 embedding model needs) and is not shipped. Tests that need Unix symlinks are
 `#[cfg(unix)]`, so the Windows run compiles and runs everything else. The memory
@@ -534,6 +537,20 @@ and `LICENSE` at the top level, writes `SHA256SUMS`, smoke-tests the Linux
 binary, and attaches everything to the GitHub Release for that tag. Re-running a
 failed release is safe: `gh workflow run release.yml -f tag=v0.9.0` creates the
 release if it is missing and uploads with `--clobber`.
+
+### Linux builds and the ONNX Runtime floor
+
+The local embedding model comes from `fastembed`, which links the static ONNX
+Runtime that `ort-sys` downloads. That archive is built against glibc 2.38 and
+GCC 13's libstdc++ (`__isoc23_strtol`, `std::string::_M_replace_cold`), so the
+Linux rows pin `ubuntu-24.04`: on 22.04 the link fails with
+`undefined symbol: __isoc23_strtol`. The floor is the user's too — the released
+Linux binary needs glibc 2.39 and a libstdc++ from GCC 13 or newer, and
+`cargo install` on an older distribution fails at link time as well. `ort-sys`
+2.0.0-rc.15 is the newest published version, so there is nothing to upgrade to.
+The release job's verify step asserts the built binary stays within the
+documented floor, so a runner or dependency bump fails the release instead of
+quietly raising it.
 
 ## License
 

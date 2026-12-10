@@ -3,6 +3,10 @@ name: Release
 # A pushed `v<version>` tag builds and publishes one archive per supported
 # target plus SHA256SUMS (spec: ci-release). The write permission lives here,
 # never on the CI path.
+#
+# Every job that builds or runs the Linux binary pins ubuntu-24.04, the oldest
+# runner that links the ONNX Runtime `ort-sys` downloads (glibc 2.38, GCC 13
+# libstdc++), and the verify step holds the published binary to that floor.
 
 on:
   push:
@@ -29,7 +33,7 @@ env:
 jobs:
   guard:
     name: tag matches crate version
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -59,7 +63,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
@@ -116,7 +120,7 @@ jobs:
   release:
     name: publish release
     needs: [guard, build]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.guard.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -157,6 +161,21 @@ jobs:
           linux_archive="dist/memorija-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
           mkdir -p smoke && tar -xzf "$linux_archive" -C smoke
           ./smoke/memorija --version
+          # Hold the published binary to the floor the README and the release
+          # notes promise. A newer symbol means the floor moved with the runner
+          # or a dependency: update both documents deliberately instead of
+          # shipping a binary that no longer starts where it used to.
+          assert_at_most() {
+            local newest
+            newest="$(objdump -T smoke/memorija | grep -oE "${2}_[0-9.]+" | sort -uV | tail -1 || true)"
+            if [[ "$(printf '%s\n%s\n' "$3" "$newest" | sort -V | tail -1)" != "$3" ]]; then
+              echo "::error::smoke/memorija needs ${newest}, above the documented floor ${3}; update README.md and the release notes if the floor really moved"
+              exit 1
+            fi
+            echo "smoke/memorija needs ${newest} (documented floor: ${3})"
+          }
+          assert_at_most smoke/memorija GLIBC GLIBC_2.39
+          assert_at_most smoke/memorija GLIBCXX GLIBCXX_3.4.33
       - name: Write checksums
         shell: bash
         run: |
@@ -180,7 +199,7 @@ jobs:
             echo "Verify a download against \`SHA256SUMS\`."
             echo
             echo "The archives are unsigned: no code signing or notarization is applied."
-            echo "The Linux binary needs glibc 2.35 or newer (built on Ubuntu 22.04)."
+            echo "The Linux binary needs glibc 2.39 or newer and a libstdc++ from GCC 13 or newer (Ubuntu 24.04, Debian 13, Fedora 40 and newer); the bundled ONNX Runtime is built against them."
           } > notes.md
           cat notes.md
       - name: Create or update the release
