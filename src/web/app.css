@@ -415,6 +415,11 @@ h2 {
 
 .empty { padding: 0.85rem; color: var(--muted); }
 
+/* The Dream screen (spec: `web-ui` — Dream screen shows the last run report):
+   the report reuses the Reader's `.file-body` panel, so only its spacing needs
+   a tweak. */
+.dream-report .file-body { margin-top: 0; }
+
 .screen-head {
   display: flex;
   align-items: baseline;

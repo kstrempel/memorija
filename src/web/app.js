@@ -4,7 +4,8 @@
 // this file and serves it as is, with no build step.
 //
 // Addresses (design D3):
-//   /                              Changes (default), no filters in the URL
+//   /                              Dream (the last run) when one exists, else Changes
+//   /dream                         Dream: the last run's report
 //   /changes?span=24h|7d|all&path= Changes with filters
 //   /files?q=                      Files with a path filter
 //   /search?q=                     Search memory files by meaning
@@ -38,6 +39,10 @@ var state = {
   readerBody: null,
   readerLines: null,
   readerHead: null,
+  // The Dream screen's report body and its data, so a live push can rebuild it
+  // (spec: `web-ui` — Dream screen shows the last run report).
+  dream: null,
+  dreamBody: null,
   // Where the Reader was opened from, so returning (Arrow Left or the back
   // link) restores the list, its filter, and the row cursor (design D10).
   returnAddress: null,
@@ -702,7 +707,15 @@ function translateLegacyAddress() {
 function parseRoute() {
   var path = location.pathname;
   var params = new URLSearchParams(location.search);
-  if (path === "/" || path === "/changes") {
+  if (path === "/") {
+    // The root shows the last run; when there is none, the Dream screen falls
+    // back to Changes (spec: root address lands on the last run / on Changes).
+    return { name: "dream", params: params, root: true };
+  }
+  if (path === "/dream") {
+    return { name: "dream", params: params, root: false };
+  }
+  if (path === "/changes") {
     return { name: "changes", params: params };
   }
   if (path === "/files") {
@@ -765,6 +778,8 @@ function render() {
   state.readerHead = null;
   state.readerOffered = null;
   state.readerUpdateBanner = null;
+  state.dream = null;
+  state.dreamBody = null;
   // Drop the previous screen's diagrams: a draw still in flight must not land
   // on the new screen (design D4).
   state.diagrams = [];
@@ -783,6 +798,9 @@ function render() {
       break;
     case "file":
       renderReader(screen, state.route.params);
+      break;
+    case "dream":
+      renderDream(screen, state.route.params, state.route.root);
       break;
     default:
       renderNotFound(screen);
@@ -2319,13 +2337,107 @@ function versionLink(data, seq) {
   return item;
 }
 
+// --------------------------------------------------------------- dream --
+//
+// The Dream screen (spec: `web-ui` — Dream screen shows the last run report):
+// the last consolidation run's report, rendered from `dreaming/last-run.md`
+// through the same file endpoint and markdown pipeline as the Reader. At `/`, a
+// store with no run falls back to the Changes screen; `/dream` shows an empty
+// state instead.
+var DREAM_PATH = "dreaming/last-run.md";
+
+function renderDream(target, params, isRoot) {
+  state.dream = { isRoot: !!isRoot, data: null };
+
+  var head = element("div", "screen-head dream-head");
+  head.appendChild(
+    element(
+      "p",
+      "muted",
+      "The most recent consolidation run: what it changed and the findings it proposes for review."
+    )
+  );
+  target.appendChild(head);
+
+  var slot = element("div", "dream-report");
+  state.dreamBody = slot;
+  target.appendChild(slot);
+
+  loadFile(DREAM_PATH, null, null).then(function (result) {
+    if (state.dreamBody !== slot) {
+      return;
+    }
+    if (result.status !== 200 || result.data.error) {
+      if (isRoot) {
+        fallBackToChanges(target);
+        return;
+      }
+      slot.appendChild(
+        element(
+          "p",
+          "muted empty",
+          "No dream run yet. Run the dream prompt to consolidate the store; its report will appear here."
+        )
+      );
+      return;
+    }
+    state.dream.data = result.data;
+    renderDreamData(result.data);
+  });
+}
+
+function renderDreamData(data) {
+  var slot = state.dreamBody;
+  if (!slot) {
+    return;
+  }
+  slot.textContent = "";
+  var body = element("div", "file-body");
+  // The server rendered and escaped this markdown; this is the same innerHTML
+  // trust boundary as the Reader (design D3).
+  body.innerHTML = data.html;
+  slot.appendChild(body);
+  state.diagrams = [];
+  state.diagramsToken += 1;
+  renderDiagrams(body);
+}
+
+// `/` with no last run shows the Changes screen; the address stays `/`.
+function fallBackToChanges(target) {
+  state.dream = null;
+  state.dreamBody = null;
+  state.route = { name: "changes", params: new URLSearchParams() };
+  markNav("changes");
+  target.textContent = "";
+  renderChanges(target, state.route.params);
+}
+
+// A live push moved the report: re-read and re-render it in place, without a
+// reload (spec: a run updates the report live).
+function refreshDream() {
+  var slot = state.dreamBody;
+  if (!slot) {
+    return;
+  }
+  loadFile(DREAM_PATH, null, null).then(function (result) {
+    if (state.dreamBody !== slot) {
+      return;
+    }
+    if (result.status !== 200 || result.data.error) {
+      return;
+    }
+    state.dream.data = result.data;
+    renderDreamData(result.data);
+  });
+}
+
 function renderNotFound(target) {
   var heading = document.createElement("h2");
   heading.textContent = "Not found";
   target.appendChild(heading);
   var body = document.createElement("p");
   body.appendChild(document.createTextNode("That address is not part of the viewer. "));
-  body.appendChild(link("/", "Go to Changes"));
+  body.appendChild(link("/changes", "Go to Changes"));
   target.appendChild(body);
 }
 
@@ -2376,6 +2488,12 @@ function applyPush(changes, files) {
     // The list rebuilds; an unfolded timeline re-derives from the fresh feed
     // (spec: an unfolded timeline stays current).
     renderFilesList();
+  }
+
+  if (state.route.name === "dream" && state.dreamBody) {
+    // A run rewrote the report: show the new one without a reload (spec: a run
+    // updates the report live).
+    refreshDream();
   }
 
   if (state.route.name === "file" && state.reader && state.reader.data) {

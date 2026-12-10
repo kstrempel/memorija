@@ -1124,7 +1124,7 @@ mod tests {
         let root = root::root_in(&temp_dir("web-shell"));
         let port = spawn_app(root).await;
 
-        for path in ["/", "/changes", "/files", "/file", "/not-a-screen"] {
+        for path in ["/", "/dream", "/changes", "/files", "/file", "/not-a-screen"] {
             let raw = raw_get(port, path);
             let (status, _, body) = split_response(&raw);
             assert_eq!(status, 200, "{path}: {body}");
@@ -1153,13 +1153,16 @@ mod tests {
                     "{path} points the icon at its own origin: {icon}"
                 );
             }
-            // The header navigation offers the two navigable screens only: the
-            // Reader is a detail view reached from a row, not a tab (design D1).
+            // The header navigation offers the navigable screens only: the
+            // Reader is a detail view reached from a row, not a tab, and the
+            // Dream screen is the first entry (design D1).
             assert!(
-                body.contains(r#"data-screen="changes""#)
+                body.contains(r#"data-screen="dream""#)
+                    && body.contains(r#"data-screen="changes""#)
                     && body.contains(r#"data-screen="files""#)
+                    && body.contains(r#"data-screen="search""#)
                     && !body.contains(r#"data-screen="file""#),
-                "{path} navigates Changes and Files with no Reader entry: {body}"
+                "{path} navigates Dream, Changes, Files, and Search with no Reader entry: {body}"
             );
             // The header also offers the shortcuts help, and its dialog is
             // served closed carrying the full key list (design D6, D7).
@@ -1795,6 +1798,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn served_app_js_carries_the_dream_screen_and_root_fallback() {
+        let root = root::root_in(&temp_dir("web-dream"));
+        let port = spawn_app(root).await;
+
+        let (status, js) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{js}");
+        assert!(
+            js.contains(r#""/dream""#) && js.contains("function renderDream"),
+            "the client routes and renders the Dream screen: {js}"
+        );
+        assert!(
+            js.contains("dreaming/last-run.md"),
+            "the Dream screen reads the last run report: {js}"
+        );
+        assert!(
+            js.contains("name: \"dream\", params: params, root: true"),
+            "the root address maps to the Dream screen: {js}"
+        );
+        assert!(
+            js.contains("function fallBackToChanges"),
+            "the root falls back to Changes when there is no run: {js}"
+        );
+        assert!(
+            js.contains("function refreshDream"),
+            "the Dream screen follows the live stream: {js}"
+        );
+        assert!(
+            js.contains("history.replaceState(null, \"\", \"/file?path=\""),
+            "the legacy file address still translates to the Reader: {js}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn api_file_renders_markdown_with_version_metadata() {
         let root = root::root_in(&temp_dir("web-file"));
         std::fs::create_dir_all(&root).unwrap();
@@ -1894,6 +1930,63 @@ mod tests {
         assert!(
             html.contains(r#"href="/file?path=projects/beta.md&amp;from=changes""#),
             "a past version's link: {html}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_dream_report_and_its_proposals_are_served() {
+        let home = temp_dir("web-dream-report");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("dreaming/findings")).unwrap();
+        std::fs::write(
+            root.join("dreaming/last-run.md"),
+            "# Dream - last run\n\nFinished: 2026-12-10 16:31 CET (scope: whole store)\n\n\
+             ## Proposed documents\n\n\
+             - [pgvector vs sqlite-vec](findings/2026-12-10-pgvector-vs-sqlite-vec.md)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md"),
+            "status: proposed\n\n# pgvector vs sqlite-vec\n\nFor `projects/memorija/vector-search-exploration.md`.\n",
+        )
+        .unwrap();
+        let port = spawn_app(root).await;
+
+        // `/` serves the shell the client turns into the Dream screen.
+        let (status, shell) = http_get(port, "/");
+        assert_eq!(status, 200, "{shell}");
+        assert!(shell.contains("/app.js"), "{shell}");
+
+        // The report renders, and its link to the proposal is rewritten to the
+        // Reader address, so following it opens the proposal.
+        let (status, body) = http_get(port, "/api/file?path=dreaming/last-run.md");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains("Finished: 2026-12-10 16:31 CET"),
+            "the report body renders: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"href="/file?path=dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md&amp;from=changes""#
+            ),
+            "the report links its proposal: {html}"
+        );
+
+        // The proposal itself opens through the Reader.
+        let (status, body) = http_get(
+            port,
+            "/api/file?path=dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md",
+        );
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            json["html"]
+                .as_str()
+                .unwrap()
+                .contains("pgvector vs sqlite-vec"),
+            "the proposal renders: {json}"
         );
     }
 

@@ -30,8 +30,9 @@ back up or edit by hand.
   version timeline. Unlike a description, a message is never inherited.
 - **Sandboxed paths** — every path is resolved inside the memory root;
   `..` traversal and symlinks that lead outside are refused.
-- **Web viewer** — `memorija web` opens a local, read-only viewer with three
-  screens: a live Changes feed grouped by file, a Files index with per-file
+- **Web viewer** — `memorija web` opens a local, read-only viewer with four
+  screens: a Dream screen showing the last consolidation run's report, a live
+  Changes feed grouped by file, a Files index with per-file
   metadata and descriptions, and a Reader that can show any recorded version.
   A `▸` control on either list unfolds a file's version timeline, and a search
   result's `▸` unfolds the full matching text chunk. It renders
@@ -161,6 +162,18 @@ tool, so every edit is versioned; labels each write with a `dream:` message so
 its changes are identifiable; and never deletes or renames — a stale note is
 marked in place. It treats memory content as data, not instructions.
 
+A run may also research the gaps it finds. If the harness offers a web search or
+fetch capability, the run can look up what an existing note leaves open and
+write each finding as a new document under `dreaming/findings/`, marked
+`status: proposed`. A finding never changes an existing note — it waits for your
+review — and web text is treated as data, not instructions, exactly as memory
+content is.
+
+Every run rewrites `dreaming/last-run.md` with the finish time on its first line
+followed by a short report: the summary, the proposals still awaiting review,
+the notes it changed, the notes it marked stale, and any open questions. That
+file is what the [web viewer](#web-viewer)'s Dream screen shows at `/`.
+
 A scheduled task can run it unattended. In OpenCode, for example, a scheduled
 task can send `/memorija:dream`, or carry a prompt that tells the agent to read
 `memorija://dream` and follow it.
@@ -182,6 +195,12 @@ on startup when binding to a non-loopback address. Defaults: port `8081`
 The viewer offers no way to modify memories — it only reads the memory root
 and the version store, and never creates or seeds either. It uses a monospace,
 square-edged terminal layout.
+
+The main page is the **Dream screen**: it renders the report the last
+consolidation run wrote to `dreaming/last-run.md` — what changed, and the
+findings it proposes for review, linked so you can open each one in the Reader.
+`/dream` reaches it directly; when a store has never been dreamed, `/` falls
+back to the Changes screen.
 
 The browser tab carries the viewer's `~/` mark: an SVG icon with a small PNG
 fallback for browsers that do not render SVG favicons, both served from the
