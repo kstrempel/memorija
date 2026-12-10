@@ -1070,7 +1070,7 @@ mod tests {
         assert!(
             hits[0]
                 .chunk
-                .starts_with(&hits[0].excerpt.trim_end_matches('…')),
+                .starts_with(hits[0].excerpt.trim_end_matches('…')),
             "the excerpt is a prefix of the chunk"
         );
     }
