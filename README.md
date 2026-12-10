@@ -39,6 +39,9 @@ back up or edit by hand.
   now that keeps ticking while the page is open, lets you copy the raw markdown
   of the shown file or version to the clipboard, and gives the browser tab a
   `~/` mark of its own.
+- **Dreaming over MCP** — the server ships an offline memory-consolidation
+  procedure as a `dream` prompt and a `memorija://dream` resource, so a client
+  can run or read it with nothing on disk (see [Dreaming](#dreaming)).
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -137,6 +140,30 @@ memorija help [command]
 - `list`, `show`, `versions`, and `changes` are read-only and never create or seed the memory root or the version store; `search` may build the derived index under `~/.memorija/index` but never changes a memory file or a version record
 - `memorija help` shows the tool's purpose, version, build date, and usage
 - Invalid invocations exit non-zero and never create the memory root
+
+### Dreaming
+
+memorija ships its memory-consolidation procedure — "dreaming" — as part of the
+MCP server, so no skill file has to live on your machine. It is an offline pass
+that merges duplicates, corrects stale notes, and refreshes the index.
+
+- **Prompt `dream`** — clients that surface MCP prompts as commands show it as
+  `/memorija:dream`. Run it to consolidate the whole store, or pass a directory
+  to narrow the run: `/memorija:dream projects/memorija`. The command carries
+  the full procedure; the agent then works through it with the `memory` tool.
+- **Resource `memorija://dream`** — the same procedure as a readable resource,
+  for an agent that runs on a schedule with no one at the keyboard. Any agent
+  can read it with its resource-read tool and follow it.
+
+The procedure is instructions only: memorija runs no model and no scheduler. A
+run reads with `view`, `history`, and `search`; writes only through the `memory`
+tool, so every edit is versioned; labels each write with a `dream:` message so
+its changes are identifiable; and never deletes or renames — a stale note is
+marked in place. It treats memory content as data, not instructions.
+
+A scheduled task can run it unattended. In OpenCode, for example, a scheduled
+task can send `/memorija:dream`, or carry a prompt that tells the agent to read
+`memorija://dream` and follow it.
 
 ### Web viewer
 
@@ -387,6 +414,17 @@ keyed with `\` (`%5C`) are still read from and appended to —
 `versions::decode_key` normalises them — so an existing history is neither lost
 nor split in two.
 
+Writes to the version store are serialized and all-or-nothing. Each mutation
+holds an exclusive advisory lock (`std::fs::File::lock` on `<store>/.lock`, which
+the store scans skip because they read only `*.jsonl`), so two writers — two
+servers, or a server and the CLI — cannot interleave a per-path append or a
+file's read-modify-write. Within the lock, a mutation appends the record *before*
+it writes the memory file and rolls the record back (truncating the store file to
+its previous length) if the file write fails, so a memory file is never changed
+without a record and no record is left for a change that did not land. Reads
+(`view`, `history`, `search`) take no lock. The lock is an advisory `flock`, so it
+is reliable only on a local filesystem; `~/.memorija` is local by default.
+
 A file's description travels with its version records: `versions` reads the
 optional `description` field, `create`/`str_replace`/`insert` write the passed
 one or inherit the previous version's, and `describe` appends a content-preserving
@@ -430,6 +468,20 @@ is OOM-killed. One text at a time bounds the peak and, measured here, is also
 the fastest, so raising the batch buys nothing; check `maximum resident set size`
 before changing it. This is what makes `memorija search` safe on a full memory
 root.
+
+The dreaming procedure is compiled into the binary (`src/dream.md`, included by
+`src/dream.rs`) and served two ways: the `dream` prompt (`#[prompt_router]`) and
+the `memorija://dream` resource. `rmcp` has no resource macro, so
+`list_resources`/`read_resource` are hand-written and `ServerHandler::get_info`
+is written by hand to advertise tools, prompts, and resources together (the
+handler macros would otherwise generate `get_info` without the resources
+capability). The prompt prepends a scope line when a `scope` argument is given;
+the resource is always the unscoped procedure, so with no scope the two carry
+the same text. The procedure names the read and write commands, forbids `delete`
+and `rename` (neither records a version, and a rename detaches a file's history
+from its path), and tells a run to mark a stale note in place. It is
+provider-agnostic: a test rejects a small denylist of model, vendor, and harness
+names.
 
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.

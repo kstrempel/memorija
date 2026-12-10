@@ -1,5 +1,6 @@
 mod args;
 mod cli;
+mod dream;
 mod inspect;
 mod ops;
 mod paths;
@@ -15,8 +16,8 @@ use args::MemoryArgs;
 use rmcp::{
     ServerHandler,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, ContentBlock},
-    tool, tool_handler, tool_router,
+    model::{CallToolResult, ContentBlock, PromptMessage, Role},
+    prompt, prompt_handler, prompt_router, tool, tool_handler, tool_router,
 };
 
 #[derive(Debug, Clone)]
@@ -88,7 +89,58 @@ impl Memorija {
 }
 
 #[tool_handler]
-impl ServerHandler for Memorija {}
+#[prompt_handler]
+impl ServerHandler for Memorija {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .enable_resources()
+                .build(),
+        )
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            dream::resource(),
+        ]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        match dream::resource_text(&request.uri) {
+            Some(text) => {
+                let contents = rmcp::model::ResourceContents::text(text, dream::RESOURCE_URI)
+                    .with_mime_type("text/markdown");
+                Ok(rmcp::model::ReadResourceResult::new(vec![contents]).into())
+            }
+            None => Err(rmcp::ErrorData::resource_not_found(
+                format!("unknown resource `{}`", request.uri),
+                None,
+            )),
+        }
+    }
+}
+
+#[prompt_router]
+impl Memorija {
+    /// Fetch memorija's memory-consolidation procedure and run it.
+    #[prompt(name = "dream", description = dream::PROMPT_DESCRIPTION)]
+    async fn dream(&self, Parameters(args): Parameters<dream::DreamArgs>) -> Vec<PromptMessage> {
+        vec![PromptMessage::new_text(
+            Role::User,
+            dream::prompt_text(args.scope.as_deref()),
+        )]
+    }
+}
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -130,6 +182,38 @@ mod tests {
         assert!(
             MEMORY_TOOL_DESCRIPTION.contains("meaning rather than by name"),
             "the description explains that search matches by meaning"
+        );
+    }
+
+    #[test]
+    fn the_dream_prompt_is_listed_with_a_description_and_scope() {
+        let prompts = Memorija::prompt_router().list_all();
+        let dream = prompts
+            .iter()
+            .find(|prompt| prompt.name == "dream")
+            .expect("the dream prompt is listed");
+        let description = dream.description.as_deref().unwrap_or("");
+        assert!(
+            description.contains("memory-consolidation procedure"),
+            "{description}"
+        );
+        assert!(
+            dream
+                .arguments
+                .as_ref()
+                .is_some_and(|args| args.iter().any(|arg| arg.name == "scope")),
+            "the prompt declares a scope argument"
+        );
+    }
+
+    #[test]
+    fn the_server_advertises_tools_prompts_and_resources() {
+        let info = Memorija::new(std::path::PathBuf::from("/unused")).get_info();
+        assert!(info.capabilities.tools.is_some(), "tools capability");
+        assert!(info.capabilities.prompts.is_some(), "prompts capability");
+        assert!(
+            info.capabilities.resources.is_some(),
+            "resources capability"
         );
     }
 }

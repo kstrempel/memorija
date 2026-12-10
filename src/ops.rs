@@ -30,6 +30,15 @@ pub fn run_in(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, St
         }
     };
 
+    // Serialize mutations: one writer's version-store append and read-modify-write
+    // of a file must not interleave with another's. Reads stay lock-free, so a
+    // `view`, `history`, or `search` never waits behind a writer.
+    let _lock = if command.mutates() {
+        Some(versions::lock(store)?)
+    } else {
+        None
+    };
+
     match command {
         Command::View => view(store, root, args),
         Command::Create => create(store, root, args),
@@ -259,16 +268,18 @@ fn create(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
     {
         return Err(format!("Error: {} is a directory", args.path));
     }
-    write_new_content(&target, &args.path, file_text)?;
     let description = effective_description(store, root, &target, args.description.as_deref())?;
-    record_change(
+    commit_change(
         store,
         root,
         &target,
-        file_text,
-        Command::Create.as_str(),
-        description.as_deref(),
-        Some(message),
+        Change {
+            content: file_text,
+            cause: Command::Create.as_str(),
+            description: description.as_deref(),
+            message: Some(message),
+        },
+        || write_new_content(&target, &args.path, file_text),
     )?;
     Ok(format!("File created successfully at: {}", args.path))
 }
@@ -294,17 +305,21 @@ fn str_replace(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, S
     }
     let new_str = args.new_str.as_deref().unwrap_or("");
     let updated = content.replacen(old_str, new_str, 1);
-    std::fs::write(&target.path, &updated)
-        .map_err(|e| format!("Error: cannot write {}: {e}", args.path))?;
     let description = effective_description(store, root, &target, args.description.as_deref())?;
-    record_change(
+    commit_change(
         store,
         root,
         &target,
-        &updated,
-        Command::StrReplace.as_str(),
-        description.as_deref(),
-        Some(message),
+        Change {
+            content: &updated,
+            cause: Command::StrReplace.as_str(),
+            description: description.as_deref(),
+            message: Some(message),
+        },
+        || {
+            std::fs::write(&target.path, &updated)
+                .map_err(|e| format!("Error: cannot write {}: {e}", args.path))
+        },
     )?;
     Ok("The memory file has been edited.".to_string())
 }
@@ -342,17 +357,21 @@ fn insert(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
     if content.ends_with('\n') {
         updated.push('\n');
     }
-    std::fs::write(&target.path, &updated)
-        .map_err(|e| format!("Error: cannot write {}: {e}", args.path))?;
     let description = effective_description(store, root, &target, args.description.as_deref())?;
-    record_change(
+    commit_change(
         store,
         root,
         &target,
-        &updated,
-        Command::Insert.as_str(),
-        description.as_deref(),
-        Some(message),
+        Change {
+            content: &updated,
+            cause: Command::Insert.as_str(),
+            description: description.as_deref(),
+            message: Some(message),
+        },
+        || {
+            std::fs::write(&target.path, &updated)
+                .map_err(|e| format!("Error: cannot write {}: {e}", args.path))
+        },
     )?;
     Ok(format!("The file {} has been edited.", args.path))
 }
@@ -469,15 +488,17 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
     }
 
     let record = record_at(store, root, &args.path, &target, version)?;
-    write_new_content(&target, &args.path, &record.content)?;
-    record_change(
+    commit_change(
         store,
         root,
         &target,
-        &record.content,
-        "restore",
-        record.description.as_deref(),
-        Some(message),
+        Change {
+            content: &record.content,
+            cause: "restore",
+            description: record.description.as_deref(),
+            message: Some(message),
+        },
+        || write_new_content(&target, &args.path, &record.content),
     )?;
     Ok(format!("Restored {} to version {}", args.path, version))
 }
@@ -526,14 +547,17 @@ fn describe(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Stri
             args.path
         )
     })?;
-    record_change(
+    commit_change(
         store,
         root,
         &target,
-        &content,
-        Command::Describe.as_str(),
-        Some(description),
-        None,
+        Change {
+            content: &content,
+            cause: Command::Describe.as_str(),
+            description: Some(description),
+            message: None,
+        },
+        || Ok(()),
     )?;
     Ok(format!("Description set for {}.", args.path))
 }
@@ -556,19 +580,39 @@ pub(crate) fn rel_key(root: &Path, target: &paths::Target) -> Result<String, Str
         })
 }
 
-/// Append a version record for a successful content change, carrying the
-/// description in effect and, for a mutating command, the change's message.
-fn record_change(
+/// The version-record fields a mutation supplies.
+struct Change<'a> {
+    content: &'a str,
+    cause: &'a str,
+    description: Option<&'a str>,
+    message: Option<&'a str>,
+}
+
+/// Append the version record for a change, then run `write`; if `write` fails,
+/// the record is rolled back, so a memory file is never changed without a
+/// record. The caller holds the store lock.
+fn commit_change<F>(
     store: &Path,
     root: &Path,
     target: &paths::Target,
-    content: &str,
-    cause: &str,
-    description: Option<&str>,
-    message: Option<&str>,
-) -> Result<(), String> {
+    change: Change<'_>,
+    write: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
     let rel = rel_key(root, target)?;
-    versions::append(store, &rel, content, cause, description, message).map(|_| ())
+    let pending = versions::append_pending(
+        store,
+        &rel,
+        change.content,
+        change.cause,
+        change.description,
+        change.message,
+    )?;
+    write()?;
+    pending.commit();
+    Ok(())
 }
 
 /// The description a mutation records: the argument when given, else the
@@ -2061,5 +2105,149 @@ mod tests {
         let out = run(&root, &args("history", "/memories/notes.txt")).unwrap();
         assert!(out.contains("message: created the file"), "{out}");
         assert!(out.contains("message: changed the value"), "{out}");
+    }
+
+    // --- serialize-version-writes: reads stay lock-free, mutations are serialized ---
+
+    #[test]
+    fn a_read_completes_while_a_mutation_holds_the_store_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = setup("ops-read-unlocked");
+        with_file(&root, "notes.txt", "one\n");
+        let store = crate::versions::store_dir(&root);
+        let held = crate::versions::lock(&store).unwrap();
+
+        let read_root = root.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let out = run(&read_root, &args("view", "/memories/notes.txt"));
+            tx.send(out.is_ok()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("a read completes while the store lock is held"),
+            "the view succeeds without taking the lock"
+        );
+
+        drop(held);
+
+        // A mutation still succeeds once the lock is free.
+        let mut create_args = args("create", "/memories/other.txt");
+        create_args.file_text = Some("x\n".to_string());
+        let created = run(&root, &create_args);
+        assert!(created.is_ok(), "{created:?}");
+    }
+
+    // --- serialize-version-writes: a change and its record are all-or-nothing ---
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_file_write_rolls_back_its_record() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = setup("rollback-file-unwritable");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        run(&root, &create_args).unwrap();
+        assert_eq!(records_for(&root, "notes.txt").len(), 1);
+
+        let path = root.join("notes.txt");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        let result = run(&root, &replace_args);
+        assert!(result.is_err(), "the file write fails: {result:?}");
+
+        assert_eq!(
+            records_for(&root, "notes.txt").len(),
+            1,
+            "the record is rolled back"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "one\n",
+            "the file is unchanged"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_record_leaves_the_file_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = setup("rollback-store-unwritable");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        let store_file = crate::versions::store_dir(&root).join(format!(
+            "{}.jsonl",
+            crate::versions::encode_key("notes.txt")
+        ));
+        fs::set_permissions(&store_file, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        let result = run(&root, &replace_args);
+        assert!(result.is_err(), "the record write fails: {result:?}");
+
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "one\n",
+            "the file is unchanged"
+        );
+        assert_eq!(
+            records_for(&root, "notes.txt").len(),
+            1,
+            "no record is added"
+        );
+    }
+
+    // --- serialize-version-writes: the observed corruption, as a regression ---
+
+    #[test]
+    fn concurrent_edits_to_one_file_keep_the_store_intact() {
+        let root = setup("concurrent-edits");
+        let mut create_args = args("create", "/memories/race.txt");
+        create_args.file_text = Some("MARK\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        let threads = 16u64;
+        let mut handles = Vec::new();
+        for index in 0..threads {
+            let root = root.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut edit = args("str_replace", "/memories/race.txt");
+                edit.old_str = Some("MARK".to_string());
+                edit.new_str = Some(format!("line {index}\nMARK"));
+                edit.message = Some(format!("edit {index}"));
+                run(&root, &edit)
+            }));
+        }
+        for handle in handles {
+            let result = handle.join().unwrap();
+            assert!(result.is_ok(), "{result:?}");
+        }
+
+        // `records_for` parses every line, so a garbled line fails here.
+        let records = records_for(&root, "race.txt");
+        assert_eq!(
+            records.len() as u64,
+            threads + 1,
+            "one record per edit, plus the create"
+        );
+        let seqs: Vec<u64> = records.iter().map(|record| record.seq).collect();
+        let expected: Vec<u64> = (1..=threads + 1).collect();
+        assert_eq!(seqs, expected, "sequence numbers are contiguous from 1");
+        assert_eq!(
+            fs::read_to_string(root.join("race.txt")).unwrap(),
+            records.last().unwrap().content,
+            "the file matches its latest record"
+        );
     }
 }

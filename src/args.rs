@@ -48,6 +48,21 @@ impl Command {
             Command::Search => "search",
         }
     }
+
+    /// Whether the command changes the memory tree and so must hold the version
+    /// store's lock. The read-only commands (`view`, `history`, `search`) do not.
+    pub fn mutates(&self) -> bool {
+        matches!(
+            self,
+            Command::Create
+                | Command::StrReplace
+                | Command::Insert
+                | Command::Delete
+                | Command::Rename
+                | Command::Describe
+                | Command::Restore
+        )
+    }
 }
 
 /// The `command` field as supplied by the model: one of the supported
