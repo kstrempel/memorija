@@ -58,7 +58,10 @@ mod tests {
     /// The process with every run of whitespace collapsed to one space, so a
     /// phrase can be asserted without depending on the source's line wrapping.
     fn flattened() -> String {
-        DREAM_PROCESS.split_whitespace().collect::<Vec<_>>().join(" ")
+        DREAM_PROCESS
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     #[test]

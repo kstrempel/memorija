@@ -1124,7 +1124,14 @@ mod tests {
         let root = root::root_in(&temp_dir("web-shell"));
         let port = spawn_app(root).await;
 
-        for path in ["/", "/dream", "/changes", "/files", "/file", "/not-a-screen"] {
+        for path in [
+            "/",
+            "/dream",
+            "/changes",
+            "/files",
+            "/file",
+            "/not-a-screen",
+        ] {
             let raw = raw_get(port, path);
             let (status, _, body) = split_response(&raw);
             assert_eq!(status, 200, "{path}: {body}");
