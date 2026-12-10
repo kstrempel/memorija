@@ -4,6 +4,7 @@ mod inspect;
 mod ops;
 mod paths;
 mod root;
+mod search;
 mod serve;
 #[cfg(test)]
 mod testutil;
@@ -23,14 +24,9 @@ pub struct Memorija {
     root: std::path::PathBuf,
 }
 
-#[tool_router]
-impl Memorija {
-    pub fn new(root: std::path::PathBuf) -> Self {
-        Self { root }
-    }
-
-    #[tool(
-        description = "Persistent memory files for the user and their work across sessions. \
+/// The `memory` tool's description, shown to the model: recall, capture,
+/// organization, search, and the commands.
+pub const MEMORY_TOOL_DESCRIPTION: &str = "Persistent memory files for the user and their work across sessions. \
 RECALL - For non-trivial tasks, view `/memories` at the start of a session or when \
 picked up mid-session, and read what's relevant before working. Consult memory before \
 answering anything about the user's past work, preferences, or projects. \
@@ -44,13 +40,17 @@ ORGANIZE - `/memories/about/` holds who the user is (role, preferences, conventi
 ongoing context); `/memories/projects/<name>/` holds per-project knowledge (overview, \
 decisions, open threads); `/memories/sessions/YYYY-MM.md` is a brief running log of work \
 done, a few lines appended per month. Update existing memories instead of duplicating them. \
+SEARCH - `search` finds memories by meaning rather than by name: pass a `query` and a \
+`path` to scope it, and it returns the most relevant files with an excerpt. Use it to \
+recall what you know about a topic when you do not know which file holds it. \
 MECHANICS - Paths are relative to the memory root; a leading `/memories` prefix is optional. \
 Commands: `view` shows a file with 1-based line numbers (optional `view_range: [start, end]`, \
 end `-1` means through the end of the file) or recursively lists a directory; `create` writes \
 or overwrites a file (`file_text`); `str_replace` replaces a unique `old_str` with `new_str` \
 (omit `new_str` to delete the matched text); `insert` adds `insert_text` after line \
 `insert_line` (0 = top of file); `delete` removes a file or directory recursively; `rename` \
-moves the target to `new_path`; `describe` sets a file's description. \
+moves the target to `new_path`; `describe` sets a file's description; `search` finds files by \
+meaning for a `query`. \
 DESCRIPTIONS - A file may carry a short `description` of what it is, shown to the user on \
 the Files screen and on directory listings. Set it with `describe` (path + description), or \
 pass `description` on `create`, `str_replace`, or `insert`; a mutation that omits it keeps \
@@ -67,8 +67,15 @@ cause, change summary). `view` with `version: N` reads the file's past content a
 version N. `restore` with `version: N` reverts the file to a past version by recording \
 a new version — history is never rewritten, so a restore is itself undoable. \
 Recoverable failures are reported as error results you can \
-retry with corrected arguments."
-    )]
+retry with corrected arguments.";
+
+#[tool_router]
+impl Memorija {
+    pub fn new(root: std::path::PathBuf) -> Self {
+        Self { root }
+    }
+
+    #[tool(description = MEMORY_TOOL_DESCRIPTION)]
     async fn memory(
         &self,
         Parameters(args): Parameters<MemoryArgs>,
@@ -107,5 +114,22 @@ async fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tool_description_documents_search() {
+        assert!(
+            MEMORY_TOOL_DESCRIPTION.contains("`search`"),
+            "the description names the search command"
+        );
+        assert!(
+            MEMORY_TOOL_DESCRIPTION.contains("meaning rather than by name"),
+            "the description explains that search matches by meaning"
+        );
     }
 }

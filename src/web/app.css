@@ -500,6 +500,25 @@ h2 {
 .field input::-webkit-search-decoration,
 .field input::-webkit-search-cancel-button { appearance: none; }
 
+.search-form {
+  display: flex;
+  margin: 0 0 1rem;
+}
+.search-input {
+  flex: 1;
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  color: var(--ink);
+  outline: none;
+}
+.search-input:focus { border-color: var(--accent); }
+.search-input::placeholder { color: var(--muted); opacity: 1; }
+
+.results { margin: 0 0 1.25rem; }
+
 /* ------------------------------------------------------------------- rows -- */
 
 .rows {

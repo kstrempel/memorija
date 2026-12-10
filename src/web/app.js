@@ -7,6 +7,7 @@
 //   /                              Changes (default), no filters in the URL
 //   /changes?span=24h|7d|all&path= Changes with filters
 //   /files?q=                      Files with a path filter
+//   /search?q=                     Search memory files by meaning
 //   /file?path=<rel>&version=<n>&from=changes|files
 //                                  Reader at the current or a recorded version
 //   /?path=<rel>                   legacy file address, translated to the Reader
@@ -24,6 +25,8 @@ var state = {
   filesView: null,
   filesList: null,
   filesCount: null,
+  searchResults: null,
+  searchCount: null,
   // The paths whose version timeline is unfolded, keyed by path so the state
   // survives a re-render and is shared by both list screens (spec: a file's
   // disclosure unfolds its version timeline).
@@ -702,6 +705,9 @@ function parseRoute() {
   if (path === "/files") {
     return { name: "files", params: params };
   }
+  if (path === "/search") {
+    return { name: "search", params: params };
+  }
   if (path === "/file") {
     return { name: "file", params: params };
   }
@@ -748,6 +754,8 @@ function render() {
   state.filesList = null;
   state.filesView = null;
   state.filesCount = null;
+  state.searchResults = null;
+  state.searchCount = null;
   state.readerBody = null;
   state.reader = null;
   state.readerLines = null;
@@ -766,6 +774,9 @@ function render() {
       break;
     case "files":
       renderFiles(screen, state.route.params);
+      break;
+    case "search":
+      renderSearch(screen, state.route.params);
       break;
     case "file":
       renderReader(screen, state.route.params);
@@ -832,7 +843,16 @@ window.addEventListener("popstate", render);
 // The list the Reader returns to: the address it was opened from, or the origin
 // screen named by `from` when it was opened directly (design D10).
 function readerBackAddress(from) {
-  return state.returnAddress || (from === "files" ? "/files" : "/changes");
+  if (state.returnAddress) {
+    return state.returnAddress;
+  }
+  if (from === "files") {
+    return "/files";
+  }
+  if (from === "search") {
+    return "/search";
+  }
+  return "/changes";
 }
 
 // Return from the Reader to that list, restoring the row cursor there.
@@ -844,6 +864,9 @@ function returnToOrigin() {
 
 // The current list screen's filter input, or null on a screen without one.
 function currentFilter() {
+  if (state.route.name === "search") {
+    return screen.querySelector(".search-input");
+  }
   if (state.route.name !== "changes" && state.route.name !== "files") {
     return null;
   }
@@ -971,7 +994,7 @@ function restoreRowFocus() {
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") {
     var focused = document.activeElement;
-    if (focused && focused.matches && focused.matches(".field input")) {
+    if (focused && focused.matches && focused.matches(".field input, .search-input")) {
       focused.blur();
     }
     return;
@@ -1004,6 +1027,10 @@ document.addEventListener("keydown", function (event) {
     case "2":
       event.preventDefault();
       navigate("/files", false);
+      return;
+    case "3":
+      event.preventDefault();
+      navigate("/search", false);
       return;
     case "s":
       event.preventDefault();
@@ -1526,6 +1553,133 @@ function loadFiles() {
     .catch(function (error) {
       showNotice("Cannot reach the viewer: " + error);
     });
+}
+
+// ---------------------------------------------------------------- search --
+
+// The Search screen (spec: web-ui — Viewer offers semantic search): a query
+// box and the ranked results, one row per matching file. The query lives in
+// the address, so a reload keeps the results; a row opens the Reader, which
+// returns here (design D3, D10).
+function renderSearch(target, params) {
+  var query = params.get("q") || "";
+
+  var head = element("div", "screen-head");
+  head.appendChild(
+    element("p", "muted", "Find files by meaning, not just by name.")
+  );
+  var meta = element("span", "screen-meta");
+  state.searchCount = element("span", "count", "");
+  meta.appendChild(state.searchCount);
+  head.appendChild(meta);
+  target.appendChild(head);
+
+  var form = element("form", "search-form");
+  var input = document.createElement("input");
+  input.type = "search";
+  input.className = "search-input";
+  input.placeholder = "Search your memory";
+  input.value = query;
+  input.setAttribute("aria-label", "Search your memory");
+  form.appendChild(input);
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    navigate(searchAddress(input.value.trim()), false);
+  });
+  target.appendChild(form);
+
+  var results = element("div", "results");
+  state.searchResults = results;
+  target.appendChild(results);
+
+  if (query.trim() === "") {
+    results.appendChild(
+      element("p", "muted empty", "Type a query to search your memory.")
+    );
+    return;
+  }
+  // The first search may download the model and build the index, so say so
+  // rather than appearing to hang (spec: web-ui — the first search builds the
+  // index).
+  results.appendChild(element("p", "muted empty", "Preparing the index…"));
+  runSearch(query);
+  input.focus();
+}
+
+function searchAddress(query) {
+  return query ? "/search?q=" + encodeURIComponent(query) : "/search";
+}
+
+function runSearch(query) {
+  fetch("/api/search?q=" + encodeURIComponent(query))
+    .then(function (response) {
+      return response.json();
+    })
+    .then(function (data) {
+      if (!state.searchResults) {
+        return;
+      }
+      if (data.error) {
+        showNotice(data.error);
+        return;
+      }
+      clearNotice();
+      renderSearchResults(data);
+    })
+    .catch(function (error) {
+      showNotice("Cannot reach the viewer: " + error);
+    });
+}
+
+function renderSearchResults(data) {
+  var results = state.searchResults;
+  if (!results) {
+    return;
+  }
+  results.textContent = "";
+  var hits = data.results || [];
+  if (state.searchCount) {
+    state.searchCount.textContent =
+      hits.length === 0
+        ? ""
+        : hits.length + (hits.length === 1 ? " file" : " files");
+  }
+  if (hits.length === 0) {
+    results.appendChild(element("p", "muted empty", "No memories match that."));
+    return;
+  }
+  var rows = element("div", "rows");
+  hits.forEach(function (hit) {
+    rows.appendChild(searchEntry(hit));
+  });
+  results.appendChild(rows);
+  restoreRowFocus();
+}
+
+// One search result: the file's path, the matching excerpt under it, and the
+// line range. The row is a real link, so it opens the Reader like any other.
+function searchEntry(hit) {
+  var entry = element("div", "entry");
+  var wrap = element("div", "row-wrap");
+  var spacer = element("span", "twisty static");
+  spacer.setAttribute("aria-hidden", "true");
+  wrap.appendChild(spacer);
+
+  var row = link(readerAddress(hit.path, null, "search"), "", "row file-row");
+  var name = element("span", "file");
+  name.appendChild(element("span", "path", hit.path));
+  if (hit.excerpt) {
+    name.appendChild(element("span", "desc", hit.excerpt));
+  }
+  row.appendChild(name);
+  var meta = element("span", "meta");
+  meta.appendChild(
+    element("span", "lines", "lines " + hit.start_line + "-" + hit.end_line)
+  );
+  row.appendChild(meta);
+  wrap.appendChild(row);
+  entry.appendChild(wrap);
+  return entry;
 }
 
 // Same-directory key; the root is the empty key (design D3).

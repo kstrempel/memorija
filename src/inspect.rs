@@ -1,10 +1,13 @@
-//! Human-facing inspection commands (`list`, `show`, `versions`, `changes`)
-//! (spec: `cli-inspection`).
+//! Human-facing inspection commands (`list`, `show`, `versions`, `changes`,
+//! `search`) (spec: `cli-inspection`).
 //!
-//! All four are read-only: they never create or seed the memory root, never
-//! append version records, and start no server. The root is resolved via
-//! `root::resolve` (never `root::ensure`); on a machine with no memory root
-//! yet the commands report `no memories yet` and exit zero.
+//! All are read-only with respect to memory: they never create or seed the
+//! memory root, never append version records, and start no server. The root is
+//! resolved via `root::resolve` (never `root::ensure`); on a machine with no
+//! memory root yet the commands report `no memories yet` and exit zero.
+//! `search` additionally builds the derived embedding index beside the root and
+//! may download the model on first use; neither touches the memory files or the
+//! version store.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -36,9 +39,39 @@ pub fn run(command: &cli::Command) -> Result<(), String> {
             print!("{}", changes_output(root.path(), timespan.as_ref())?);
             Ok(())
         }
+        cli::Command::Search(args) => {
+            let root = resolve_root()?;
+            match root {
+                MemoryRoot::Missing(_) => println!("no memories yet"),
+                MemoryRoot::Present(path) => {
+                    let scope = args.path.as_deref().unwrap_or("");
+                    print!("{}", search_output(&path, &args.query, scope)?);
+                }
+            }
+            Ok(())
+        }
         cli::Command::Serve(_) => unreachable!("serve never reaches the inspection layer"),
         cli::Command::Web(_) => unreachable!("web never reaches the inspection layer"),
     }
+}
+
+/// The output of `search`: the ranked files, each with its score, matching line
+/// range, and an excerpt. Building the derived index here is the only
+/// filesystem change `search` may make; it never touches the memory root or the
+/// version store (spec: `cli-inspection` — Search does not modify memory).
+fn search_output(root: &Path, query: &str, scope: &str) -> Result<String, String> {
+    let hits = crate::search::search_with_model(root, query, scope, crate::search::DEFAULT_LIMIT)?;
+    let mut out = String::new();
+    for hit in &hits {
+        out.push_str(&format!(
+            "{}\t{:.3}\tlines {}-{}\n",
+            hit.path, hit.score, hit.start_line, hit.end_line
+        ));
+        for line in hit.excerpt.lines() {
+            out.push_str(&format!("    {line}\n"));
+        }
+    }
+    Ok(out)
 }
 
 /// The output of `list`: the recursive listing with line counts, or
@@ -637,6 +670,7 @@ mod tests {
             version: None,
             description: None,
             message: Some("test change".to_string()),
+            query: None,
         }
     }
 
@@ -1136,5 +1170,30 @@ mod tests {
         // unknown version: non-zero error naming the range.
         let err = show_content(&root, &show_args("demo/notes.md", Some(9))).unwrap_err();
         assert!(err.contains("1..=3"), "{err}");
+    }
+
+    #[test]
+    fn search_prints_ranked_files_with_excerpts() {
+        let home = temp_dir("inspect-search");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        ops::run(
+            &root,
+            &memory_args("create", "/memories/deploy.md", "how to deploy\n"),
+        )
+        .unwrap();
+        crate::search::set_search_override(Box::new(|_root, query, _scope, _limit| {
+            Ok(vec![crate::search::Hit {
+                path: "deploy.md".to_string(),
+                score: 0.8,
+                start_line: 1,
+                end_line: 1,
+                excerpt: format!("how to {query}"),
+            }])
+        }));
+
+        let out = search_output(&root, "deploy", "").unwrap();
+        assert!(out.contains("deploy.md"), "{out}");
+        assert!(out.contains("how to deploy"), "{out}");
     }
 }

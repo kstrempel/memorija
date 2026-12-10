@@ -18,8 +18,8 @@ const EXPECTED_SCHEMA: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "command": {
-      "description": "The nine memory commands, serialized as Anthropic's string enum.",
-      "enum": ["view", "create", "str_replace", "insert", "delete", "rename", "describe", "history", "restore"],
+      "description": "The ten memory commands, serialized as Anthropic's string enum.",
+      "enum": ["view", "create", "str_replace", "insert", "delete", "rename", "describe", "history", "restore", "search"],
       "type": "string"
     },
     "description": {"description": "A short description of what the file is, recorded with the version the command writes.", "type": ["string", "null"]},
@@ -31,6 +31,7 @@ const EXPECTED_SCHEMA: &str = r#"{
     "new_str": {"type": ["string", "null"]},
     "old_str": {"type": ["string", "null"]},
     "path": {"type": "string"},
+    "query": {"description": "The natural-language query for `search`.", "type": ["string", "null"]},
     "version": {"description": "A past version number, honored by `view` and required by `restore`.", "format": "int64", "type": ["integer", "null"]},
     "view_range": {
       "items": {"format": "int64", "type": "integer"},

@@ -40,6 +40,7 @@ pub fn run_in(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, St
         Command::Describe => describe(store, root, args),
         Command::History => history(store, root, args),
         Command::Restore => restore(store, root, args),
+        Command::Search => search_command(root, args),
     }
 }
 
@@ -481,6 +482,28 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
     Ok(format!("Restored {} to version {}", args.path, version))
 }
 
+/// `search` finds memory files by meaning: it refreshes the derived index and
+/// returns the files most similar to `query`, with `path` as the scope.
+fn search_command(root: &Path, args: &MemoryArgs) -> Result<String, String> {
+    let query = require(&args.query, "query", Command::Search)?;
+    let hits =
+        crate::search::search_with_model(root, query, &args.path, crate::search::DEFAULT_LIMIT)?;
+    if hits.is_empty() {
+        return Ok(format!("No memories match \"{query}\"."));
+    }
+    let mut out = format!("Memories matching \"{query}\", most relevant first:\n");
+    for hit in &hits {
+        out.push_str(&format!(
+            "{:.2}\t{}\tlines {}-{}\n",
+            hit.score, hit.path, hit.start_line, hit.end_line
+        ));
+        for line in hit.excerpt.lines() {
+            out.push_str(&format!("    {line}\n"));
+        }
+    }
+    Ok(out)
+}
+
 /// `describe` sets a file's description alone: it appends a version whose
 /// content is the file's current content, so the description can change
 /// without the content changing.
@@ -692,6 +715,7 @@ mod tests {
                 "create" | "str_replace" | "insert" | "restore" => Some("test change".to_string()),
                 _ => None,
             },
+            query: None,
         }
     }
 
@@ -1216,6 +1240,74 @@ mod tests {
         assert_eq!(records[0].cause, "create");
         assert_eq!(records[0].content, "one\n");
         assert_eq!(records[0].seq, 1);
+    }
+
+    // --- 2.5: a mutation never builds the search index ---
+
+    #[test]
+    fn a_mutation_does_not_build_a_search_index() {
+        let root = setup("mutation-no-index");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("deploy notes\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        assert!(
+            !crate::search::index_dir(&root).exists(),
+            "the write path stays model-free and touches no index"
+        );
+    }
+
+    // --- 3.2: the search command ---
+
+    #[test]
+    fn search_without_a_query_names_the_field() {
+        let root = setup("search-no-query");
+        let err = run(&root, &args("search", "/memories")).unwrap_err();
+        assert!(err.contains("query"), "{err}");
+        assert!(err.contains("search"), "{err}");
+    }
+
+    #[test]
+    fn search_returns_ranked_files() {
+        let root = setup("search-ok");
+        crate::search::set_search_override(Box::new(|_root, query, scope, _limit| {
+            Ok(vec![crate::search::Hit {
+                path: format!("{}/deploy.md", scope.trim_matches('/')),
+                score: 0.9,
+                start_line: 1,
+                end_line: 2,
+                excerpt: format!("how to {query}"),
+            }])
+        }));
+        let mut search_args = args("search", "/memories");
+        search_args.query = Some("deploy".to_string());
+        let out = run(&root, &search_args).unwrap();
+        assert!(out.contains("deploy.md"), "{out}");
+        assert!(out.contains("how to deploy"), "{out}");
+    }
+
+    #[test]
+    fn search_with_no_match_reports_none() {
+        let root = setup("search-empty");
+        crate::search::set_search_override(Box::new(
+            |_root, _query, _scope, _limit| Ok(Vec::new()),
+        ));
+        let mut search_args = args("search", "/memories");
+        search_args.query = Some("nothing at all".to_string());
+        let out = run(&root, &search_args).unwrap();
+        assert!(out.contains("No memories match"), "{out}");
+    }
+
+    #[test]
+    fn search_passes_the_scope_through() {
+        let root = setup("search-scope");
+        crate::search::set_search_override(Box::new(|_root, _query, scope, _limit| {
+            assert_eq!(scope, "/memories/projects/alpha");
+            Ok(Vec::new())
+        }));
+        let mut search_args = args("search", "/memories/projects/alpha");
+        search_args.query = Some("deploy".to_string());
+        run(&root, &search_args).unwrap();
     }
 
     #[test]

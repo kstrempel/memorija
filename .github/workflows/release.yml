@@ -63,9 +63,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
-          # Cross-built on the arm64 runner: the Apple SDK ships both slices.
-          - os: macos-latest
-            target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     env:
@@ -137,8 +134,8 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           archives=(dist/memorija-*.tar.gz dist/memorija-*.zip)
-          if [ "${#archives[@]}" -ne 4 ]; then
-            echo "::error::expected 4 archives, found ${#archives[@]}: ${archives[*]}"
+          if [ "${#archives[@]}" -ne 3 ]; then
+            echo "::error::expected 3 archives, found ${#archives[@]}: ${archives[*]}"
             exit 1
           fi
           for archive in dist/memorija-*.tar.gz; do
