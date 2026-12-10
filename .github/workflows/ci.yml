@@ -3,6 +3,10 @@ name: CI
 # Every change is verified on the three platforms the project ships (spec:
 # ci-release). Formatting and lints run once, tests and release builds run on
 # each supported target so a platform-only break is named in the checks list.
+#
+# The Linux rows pin ubuntu-24.04: the ONNX Runtime that `ort-sys` downloads is
+# built against glibc 2.38 and GCC 13's libstdc++, so a 22.04 runner cannot link
+# it (`undefined symbol: __isoc23_strtol`, `_M_replace_cold`).
 
 on:
   push:
@@ -23,7 +27,7 @@ env:
 jobs:
   fmt:
     name: fmt
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -33,7 +37,7 @@ jobs:
 
   clippy:
     name: clippy
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -51,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-22.04
+          - ubuntu-24.04
           - macos-latest
           - windows-latest
     steps:
@@ -67,13 +71,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
-          # Cross-built on the arm64 runner: the Apple SDK ships both slices.
-          - os: macos-latest
-            target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:

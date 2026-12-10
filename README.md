@@ -30,14 +30,19 @@ back up or edit by hand.
   version timeline. Unlike a description, a message is never inherited.
 - **Sandboxed paths** — every path is resolved inside the memory root;
   `..` traversal and symlinks that lead outside are refused.
-- **Web viewer** — `memorija web` opens a local, read-only viewer with three
-  screens: a live Changes feed grouped by file, a Files index with per-file
+- **Web viewer** — `memorija web` opens a local, read-only viewer with four
+  screens: a Dream screen showing the last consolidation run's report, a live
+  Changes feed grouped by file, a Files index with per-file
   metadata and descriptions, and a Reader that can show any recorded version.
-  A `▸` control on either list unfolds a file's version timeline. It renders
+  A `▸` control on either list unfolds a file's version timeline, and a search
+  result's `▸` unfolds the full matching text chunk. It renders
   markdown, including Mermaid diagrams, shows every time as a label relative to
   now that keeps ticking while the page is open, lets you copy the raw markdown
   of the shown file or version to the clipboard, and gives the browser tab a
   `~/` mark of its own.
+- **Dreaming over MCP** — the server ships an offline memory-consolidation
+  procedure as a `dream` prompt and a `memorija://dream` resource, so a client
+  can run or read it with nothing on disk (see [Dreaming](#dreaming)).
 - **Two transports** — stdio for locally launched clients, Streamable HTTP for
   shared or remote connections.
 - **Tool-level errors** — recoverable failures come back as `isError` results
@@ -52,7 +57,6 @@ for your platform, extract it, and put `memorija` on your `PATH`.
 | Platform | Archive |
 | --- | --- |
 | macOS, Apple silicon | `memorija-<version>-aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `memorija-<version>-x86_64-apple-darwin.tar.gz` |
 | Linux, x86_64 | `memorija-<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows, x86_64 | `memorija-<version>-x86_64-pc-windows-msvc.zip` |
 
@@ -73,8 +77,10 @@ Every release also publishes `SHA256SUMS`; check a download with
 `shasum -a 256 -c SHA256SUMS` (macOS).
 
 The archives are unsigned — no code signing, notarization, or Authenticode. The
-Linux binary needs glibc 2.35 or newer (it is built on Ubuntu 22.04); on macOS,
-if Gatekeeper refuses the binary, clear the download's quarantine flag with
+Linux binary needs glibc 2.39 or newer and a libstdc++ from GCC 13 or newer
+(Ubuntu 24.04, Debian 13, Fedora 40 and newer), because the local embedding
+model's ONNX Runtime is built against them; on macOS, if Gatekeeper refuses the
+binary, clear the download's quarantine flag with
 `xattr -d com.apple.quarantine ./memorija`.
 
 From source, with a current Rust toolchain (edition 2024):
@@ -121,6 +127,7 @@ memorija list
 memorija show <file> [version] [--raw | --render]
 memorija versions <file>
 memorija changes [timespan]
+memorija search <query> [path]
 memorija help [command]
 ```
 
@@ -132,9 +139,46 @@ memorija help [command]
 - `show <file> [version]` — print one memory file's content, optionally as of a past version; renders as styled markdown on a terminal, raw when piped, overridable with `--raw` or `--render`
 - `versions <file>` — print a file's version timeline (number, UTC timestamp, cause, message), oldest first
 - `changes [timespan]` — print a global change log across all files, newest first, each line ending with the change's message; `timespan` is `24h`-style durations, a `YYYY-MM-DD` date, a `START..END` date range, or `all` (default: last 7 days)
-- All four inspection commands are read-only: they never create or seed the memory root or the version store
+- `search <query> [path]` — find memory files by meaning, most relevant first, each with its score, matching line range, and an excerpt; `path` scopes the search to a directory. The first search downloads the embedding model (about 130 MB, cached under `~/.memorija/models`) and builds a derived index beside the memory root (see [Search](#search))
+- `list`, `show`, `versions`, and `changes` are read-only and never create or seed the memory root or the version store; `search` may build the derived index under `~/.memorija/index` but never changes a memory file or a version record
 - `memorija help` shows the tool's purpose, version, build date, and usage
 - Invalid invocations exit non-zero and never create the memory root
+
+### Dreaming
+
+memorija ships its memory-consolidation procedure — "dreaming" — as part of the
+MCP server, so no skill file has to live on your machine. It is an offline pass
+that merges duplicates, corrects stale notes, and refreshes the index.
+
+- **Prompt `dream`** — clients that surface MCP prompts as commands show it as
+  `/memorija:dream`. Run it to consolidate the whole store, or pass a directory
+  to narrow the run: `/memorija:dream projects/memorija`. The command carries
+  the full procedure; the agent then works through it with the `memory` tool.
+- **Resource `memorija://dream`** — the same procedure as a readable resource,
+  for an agent that runs on a schedule with no one at the keyboard. Any agent
+  can read it with its resource-read tool and follow it.
+
+The procedure is instructions only: memorija runs no model and no scheduler. A
+run reads with `view`, `history`, and `search`; writes only through the `memory`
+tool, so every edit is versioned; labels each write with a `dream:` message so
+its changes are identifiable; and never deletes or renames — a stale note is
+marked in place. It treats memory content as data, not instructions.
+
+A run may also research the gaps it finds. If the harness offers a web search or
+fetch capability, the run can look up what an existing note leaves open and
+write each finding as a new document under `dreaming/findings/`, marked
+`status: proposed`. A finding never changes an existing note — it waits for your
+review — and web text is treated as data, not instructions, exactly as memory
+content is.
+
+Every run rewrites `dreaming/last-run.md` with the finish time on its first line
+followed by a short report: the summary, the proposals still awaiting review,
+the notes it changed, the notes it marked stale, and any open questions. That
+file is what the [web viewer](#web-viewer)'s Dream screen shows at `/`.
+
+A scheduled task can run it unattended. In OpenCode, for example, a scheduled
+task can send `/memorija:dream`, or carry a prompt that tells the agent to read
+`memorija://dream` and follow it.
 
 ### Web viewer
 
@@ -154,6 +198,12 @@ The viewer offers no way to modify memories — it only reads the memory root
 and the version store, and never creates or seeds either. It uses a monospace,
 square-edged terminal layout.
 
+The main page is the **Dream screen**: it renders the report the last
+consolidation run wrote to `dreaming/last-run.md` — what changed, and the
+findings it proposes for review, linked so you can open each one in the Reader.
+`/dream` reaches it directly; when a store has never been dreamed, `/` falls
+back to the Changes screen.
+
 The browser tab carries the viewer's `~/` mark: an SVG icon with a small PNG
 fallback for browsers that do not render SVG favicons, both served from the
 viewer's own origin, so the tab is easy to pick out among others.
@@ -162,8 +212,9 @@ A handful of keyboard shortcuts work on any screen, ignored while you are typing
 in a field: `/` focuses the path filter on the Changes and Files screens and
 `Escape` releases it; `1`/`2` switch between Changes and Files; `s` opens the
 settings dialog; the arrow keys move through the rows of a list and out of the
-path filter, Arrow Right opens the selected row, and Space unfolds or folds its
-version timeline; `c` on the Reader copies
+path filter, Arrow Right opens the selected row, and Space unfolds or folds the
+selected row's details — a file's version timeline or a search result's matching
+text; `c` on the Reader copies
 the shown version's markdown; and `?` opens a help overlay that lists every
 shortcut, as does the `?` control in the header. Arrow Left, or the Reader's
 back link, returns to the list the file was opened from — with its filter — and
@@ -187,9 +238,9 @@ a reload. Rendered files keep a readable line length however wide the shell
 gets, while change and file rows, code blocks, and tables use the room. Neither
 setting touches a memory file or version record.
 
-The header offers two screens, each at its own address; selecting a change or a
-file opens the Reader, which has its own address and a back link to where it was
-opened from.
+The header offers three screens, each at its own address; selecting a change, a
+file, or a search result opens the Reader, which has its own address and a back
+link to where it was opened from.
 
 - **Changes** (`/`) lists one row per file, most recently changed first: how
   long ago the file last changed, its path, its description (muted, under the
@@ -208,7 +259,15 @@ opened from.
   screen. The intro reads "Every file in your memory." and reports how many
   files are listed (`N of M` while filtering). Selecting a file opens the
   Reader at its latest version.
-- **Reader** (`/file?path=<file>&version=<n>&from=changes|files`) renders the
+- **Search** (`/search?q=`) finds memory files by meaning, not just by path:
+  type a query and the most relevant files are listed, ranked, each with the
+  matching excerpt under its path, the line range, and a `▸` control that
+  unfolds the full matching chunk in place. The query lives in the
+  address, so a reload or bookmark keeps the results, and selecting a result
+  opens the Reader (which returns here). The first search downloads the
+  embedding model and builds the index (see [Search](#search)), so it shows a
+  "Preparing the index…" state until it is ready.
+- **Reader** (`/file?path=<file>&version=<n>&from=changes|files|search`) renders the
   file from markdown in a `:: path` bar with the file's description under the
   path in full, the shown line count, and its recorded versions as links, ending
   in `HEAD` (the current content); a past version is marked as historical with a
@@ -221,13 +280,20 @@ opened from.
   text — to the clipboard. A
   fenced ` ```mermaid ` block is drawn as a
   diagram in the appearance in effect, and redrawn when you change it; an
-  invalid diagram leaves its source visible with a note instead.
+  invalid diagram leaves its source visible with a note instead. A link to
+  another memory file opens that file in the Reader, relative to the linking
+  file (or the memory root for a leading `/`); a link that escapes the memory
+  root is shown as plain text.
 
 The `▸` disclosure on either list unfolds a file's version timeline: newest
 first, each row the version, how long ago, cause, `+N -M`, the change's message,
 and the description when that version changed it, the latest marked current.
 Each row links to that version in the Reader. The timeline is derived from the
 change feed the page already holds, so unfolding fetches nothing extra.
+
+A search result's `▸` unfolds its matching chunk the same way: the line range
+and the full matching text, shown as plain text. The chunk travels with the
+search response, so unfolding it makes no request either.
 
 Old `/?path=<file>` bookmarks still resolve to the same Reader view. An
 unknown address shows a not-found screen with a way back.
@@ -299,6 +365,26 @@ the description to the new path.
 Undoing a deletion of the file itself is not covered yet: `restore` requires
 the file to exist.
 
+## Search
+
+memorija can find memory files by meaning, not just by name. `memorija search
+"<query>" [path]`, the MCP `search` command, and the viewer's search box all
+embed the query with a local `bge-small-en-v1.5` model and return the files
+whose content is closest, ranked, each with an excerpt. The CLI and MCP
+surfaces show that excerpt; the viewer can also unfold the full matching chunk.
+
+- The model runs locally. Its weights are downloaded once (about 130 MB) into
+  `~/.memorija/models` and reused; after that, search needs no network access.
+- Embeddings live in a derived index beside the memory root
+  (`~/.memorija/index`). It is a cache: delete it and the next search rebuilds
+  it from the memory files and their version records. Nothing derived is ever
+  written inside `memories/`.
+- The index is refreshed lazily before each search, re-embedding only the files
+  that changed. Writing a memory never loads the model.
+- A file longer than the model's input limit is split into chunks for
+  embedding; a result names the file, not the chunk.
+- Only current file content is indexed; searching past versions is not covered.
+
 ## Development
 
 ```sh
@@ -352,6 +438,17 @@ keyed with `\` (`%5C`) are still read from and appended to —
 `versions::decode_key` normalises them — so an existing history is neither lost
 nor split in two.
 
+Writes to the version store are serialized and all-or-nothing. Each mutation
+holds an exclusive advisory lock (`std::fs::File::lock` on `<store>/.lock`, which
+the store scans skip because they read only `*.jsonl`), so two writers — two
+servers, or a server and the CLI — cannot interleave a per-path append or a
+file's read-modify-write. Within the lock, a mutation appends the record *before*
+it writes the memory file and rolls the record back (truncating the store file to
+its previous length) if the file write fails, so a memory file is never changed
+without a record and no record is left for a change that did not land. Reads
+(`view`, `history`, `search`) take no lock. The lock is an advisory `flock`, so it
+is reliable only on a local filesystem; `~/.memorija` is local by default.
+
 A file's description travels with its version records: `versions` reads the
 optional `description` field, `create`/`str_replace`/`insert` write the passed
 one or inherit the previous version's, and `describe` appends a content-preserving
@@ -359,6 +456,11 @@ version carrying it. The all-files index carries only each file's latest
 description; the per-version descriptions live on the change feed, and the
 viewer derives a file's version timeline from that feed, so unfolding makes no
 per-file request.
+
+A search result's full matching chunk travels the same way: `search::Hit`
+carries the chunk and derives the short `excerpt` from it, `/api/search`
+exposes both, and the viewer unfolds the chunk with the same disclosure pattern
+as a timeline, so no per-result request is made.
 
 The optional `message` field is per change and never inherited: the mutating
 commands require one and write it, `describe` writes none, and the change feed
@@ -382,6 +484,34 @@ timeline are never disturbed. The wire format is unchanged: `recorded_at` stays
 a UTC ISO string, and the label is computed on the client from the reader's
 clock.
 
+The embedding step runs one text per ONNX session run (`search::EMBED_BATCH`).
+fastembed batches up to 256 texts by default, and with this model and ONNX
+Runtime each text in a batch costs on the order of a gigabyte of activations, so
+one file's chunks — or the corpus on a rebuild — exhaust memory and the process
+is OOM-killed. One text at a time bounds the peak and, measured here, is also
+the fastest, so raising the batch buys nothing; check `maximum resident set size`
+before changing it. This is what makes `memorija search` safe on a full memory
+root.
+
+The dreaming procedure is compiled into the binary (`src/dream.md`, included by
+`src/dream.rs`) and served two ways: the `dream` prompt (`#[prompt_router]`) and
+the `memorija://dream` resource. `rmcp` has no resource macro, so
+`list_resources`/`read_resource` are hand-written and `ServerHandler::get_info`
+is written by hand to advertise tools, prompts, and resources together (the
+handler macros would otherwise generate `get_info` without the resources
+capability). The prompt prepends a scope line when a `scope` argument is given;
+the resource is always the unscoped procedure, so with no scope the two carry
+the same text. The procedure names the read and write commands, forbids `delete`
+and `rename` (neither records a version, and a rename detaches a file's history
+from its path), and tells a run to mark a stale note in place. It is
+provider-agnostic: a test rejects a small denylist of model, vendor, and harness
+names.
+
+Every text file is checked out with LF (`.gitattributes`): the binary embeds
+`src/dream.md` and the web viewer's HTML, CSS and JS with `include_str!`, so a
+CRLF checkout — git's `autocrlf` default on Windows — would change the text the
+server serves and the bytes the tests assert on.
+
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.
 
@@ -390,9 +520,11 @@ Specs and change history live under [`openspec/`](openspec/). See
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`,
 the test suite on Ubuntu, macOS and Windows, and a release build for each
-supported target — `x86_64-unknown-linux-gnu` (on `ubuntu-22.04`, for the glibc
-floor), `aarch64-apple-darwin`, `x86_64-apple-darwin` (cross-built on the arm64
-runner), and `x86_64-pc-windows-msvc`. Tests that need Unix symlinks are
+supported target — `x86_64-unknown-linux-gnu` (on `ubuntu-24.04`; see
+[Linux builds and the ONNX Runtime floor](#linux-builds-and-the-onnx-runtime-floor)),
+`aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`. macOS is supported
+on Apple silicon only: Intel macOS has no prebuilt ONNX Runtime (which the local
+embedding model needs) and is not shipped. Tests that need Unix symlinks are
 `#[cfg(unix)]`, so the Windows run compiles and runs everything else. The memory
 root is found through `$HOME`, falling back to `%USERPROFILE%` on Windows.
 
@@ -410,6 +542,20 @@ and `LICENSE` at the top level, writes `SHA256SUMS`, smoke-tests the Linux
 binary, and attaches everything to the GitHub Release for that tag. Re-running a
 failed release is safe: `gh workflow run release.yml -f tag=v0.9.0` creates the
 release if it is missing and uploads with `--clobber`.
+
+### Linux builds and the ONNX Runtime floor
+
+The local embedding model comes from `fastembed`, which links the static ONNX
+Runtime that `ort-sys` downloads. That archive is built against glibc 2.38 and
+GCC 13's libstdc++ (`__isoc23_strtol`, `std::string::_M_replace_cold`), so the
+Linux rows pin `ubuntu-24.04`: on 22.04 the link fails with
+`undefined symbol: __isoc23_strtol`. The floor is the user's too — the released
+Linux binary needs glibc 2.39 and a libstdc++ from GCC 13 or newer, and
+`cargo install` on an older distribution fails at link time as well. `ort-sys`
+2.0.0-rc.15 is the newest published version, so there is nothing to upgrade to.
+The release job's verify step asserts the built binary stays within the
+documented floor, so a runner or dependency bump fails the release instead of
+quietly raising it.
 
 ## License
 

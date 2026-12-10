@@ -213,3 +213,41 @@ fn fresh_machine_shows_the_empty_state() {
     viewer.0.kill().unwrap();
     viewer.0.wait().unwrap();
 }
+
+#[test]
+fn document_links_open_in_the_reader() {
+    let home = temp_home("doc-links");
+    let root = home.join(".memorija").join("memories");
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    std::fs::write(root.join("MEMORY.md"), "# Memory root\n").unwrap();
+    std::fs::write(
+        root.join("projects/alpha.md"),
+        "See [beta](beta.md) and [up](../MEMORY.md).\n\n[bad](../../secrets.txt)\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("projects/beta.md"), "# Beta\n").unwrap();
+
+    let port = ephemeral_port();
+    let mut viewer = spawn_viewer(&home, &["web", "--port", &port.to_string(), "--no-open"]);
+    assert!(wait_for_port(port), "the viewer starts");
+
+    let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&from=files");
+    assert_eq!(status, 200, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let html = json["html"].as_str().unwrap();
+    assert!(
+        html.contains(r#"href="/file?path=projects/beta.md&amp;from=files""#),
+        "the nested link opens in the Reader: {html}"
+    );
+    assert!(
+        html.contains(r#"href="/file?path=MEMORY.md&amp;from=files""#),
+        "the ../ link opens in the Reader: {html}"
+    );
+    assert!(
+        !html.contains("secrets.txt\""),
+        "the traversal link is not an anchor: {html}"
+    );
+
+    viewer.0.kill().unwrap();
+    viewer.0.wait().unwrap();
+}

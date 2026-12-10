@@ -55,32 +55,42 @@ The `web` subcommand SHALL bind to `127.0.0.1` by default and SHALL accept a `--
 
 ### Requirement: Viewer presents each screen at its own address
 
-The viewer SHALL serve three screens at distinct addresses: Changes, Files, and the Reader (a single memory file). It SHALL show a shared navigation offering the Changes and Files screens and marking the one in view, and `/` SHALL show the Changes screen. The Reader SHALL have no navigation entry: it is opened from a change or a file entry, and its own back link returns to the screen it was opened from.
+The viewer SHALL serve five screens at distinct addresses: Dream, Changes, Files, Search, and the Reader (a single memory file). It SHALL show a shared navigation offering the Dream, Changes, Files, and Search screens and marking the one in view. `/` SHALL show the Dream screen when the store has a last dream run, and the Changes screen otherwise. The Reader SHALL have no navigation entry: it is opened from a change, a file, or a search result, and its own back link returns to the screen it was opened from.
 
 #### Scenario: Each screen has its own address
 
-- **WHEN** the user opens the Changes, Files, or Reader address
-- **THEN** that screen is shown, and the shared navigation marks the Changes and Files screens as current when they are open
+- **WHEN** the user opens the Dream, Changes, Files, Search, or Reader address
+- **THEN** that screen is shown, and the shared navigation marks the Dream, Changes, Files, and Search screens as current when they are open
 
 #### Scenario: The navigation offers no Reader entry
 
 - **WHEN** any screen is shown
-- **THEN** the shared navigation offers the Changes and Files screens and no Reader entry
+- **THEN** the shared navigation offers the Dream, Changes, Files, and Search screens and no Reader entry
 
 #### Scenario: The Reader is opened from a change or a file
 
 - **WHEN** the user selects a change or a file entry
 - **THEN** the Reader is shown at that file, with the shared navigation marking no entry as current
 
+#### Scenario: The Reader is opened from a search result
+
+- **WHEN** the user selects a search result
+- **THEN** the Reader is shown at that file, and its back link returns to the search screen with the query intact
+
+#### Scenario: Root address lands on the last run
+
+- **WHEN** the store holds a last dream run and the user opens `/` without any other address detail
+- **THEN** the Dream screen is shown
+
 #### Scenario: Root address lands on Changes
 
-- **WHEN** the user opens `/` without any other address detail
-- **THEN** the Changes screen is shown
+- **WHEN** the store holds no last dream run and the user opens `/`
+- **THEN** the Changes screen is shown instead of an error or an empty Dream screen
 
 #### Scenario: Reload and history restore the screen
 
 - **WHEN** the user reloads the browser, or moves back and forward in its history
-- **THEN** the previously shown screen is shown again with the same filters and file selection
+- **THEN** the previously shown screen is shown again with the same filters, query, and file selection
 
 #### Scenario: Unknown screen address
 
@@ -91,6 +101,35 @@ The viewer SHALL serve three screens at distinct addresses: Changes, Files, and 
 
 - **WHEN** the user follows the Reader's back link
 - **THEN** the screen the file was opened from is shown again
+
+### Requirement: Dream screen shows the last run report
+
+The viewer SHALL serve a Dream screen at `/dream` that renders the store's last dream run report (`dreaming/last-run.md`) as rendered markdown, with the shared navigation marking the Dream entry as current. It SHALL read the report through the same memory-root sandbox as the Reader, and SHALL offer no operation that modifies memory.
+
+#### Scenario: The last run report is rendered
+
+- **WHEN** the store holds `dreaming/last-run.md` and the user opens `/`
+- **THEN** its markdown is rendered on the Dream screen and the navigation marks Dream as current
+
+#### Scenario: The report address is stable
+
+- **WHEN** the user opens `/dream` or reloads it
+- **THEN** the same report is shown again
+
+#### Scenario: The report links open the documents they name
+
+- **WHEN** the report links to a proposed document under `dreaming/findings/` and the user follows it
+- **THEN** the Reader opens that document, resolved through the same memory-root rules as any other document link
+
+#### Scenario: A run updates the report live
+
+- **WHEN** a dream run rewrites `dreaming/last-run.md` while the Dream screen is open
+- **THEN** the screen shows the new report within a few seconds without the user reloading
+
+#### Scenario: The screen stays read-only
+
+- **WHEN** the Dream screen is shown
+- **THEN** no memory file or version record is created, changed, or deleted
 
 ### Requirement: Changes screen filters recorded activity
 
@@ -758,7 +797,7 @@ The Files screen SHALL show a short, plain-language introduction above the index
 
 ### Requirement: Keyboard shortcuts drive the viewer
 
-The viewer SHALL provide keyboard shortcuts, ignored while a text field, select, or editable element has focus and while Control, Alt, or Meta is held. `1` and `2` switch screens; `s` opens settings; `?` opens the shortcuts help; Arrow Down and Arrow Up move the row cursor through the current list; Arrow Right opens the focused row; and Arrow Left leaves the Reader for the list it came from. With the path filter focused, the arrows leave the filter and move the row cursor.
+The viewer SHALL provide keyboard shortcuts, ignored while a text field, select, or editable element has focus and while Control, Alt, or Meta is held. `1` and `2` switch screens; `s` opens settings; `?` opens the shortcuts help; Arrow Down and Arrow Up move the row cursor through the current list — the Changes feed, the Files index, or the Search results; Arrow Right opens the focused row; and Arrow Left leaves the Reader for the list it came from. With the path filter focused, the arrows leave the filter and move the row cursor.
 
 #### Scenario: Number keys switch screens
 
@@ -774,6 +813,11 @@ The viewer SHALL provide keyboard shortcuts, ignored while a text field, select,
 
 - **WHEN** the user presses Arrow Down or Arrow Up on a list screen
 - **THEN** the next or previous row gains focus — the first or last row when no row is focused — and is scrolled into view
+
+#### Scenario: Row cursor moves through search results
+
+- **WHEN** the Search screen shows results and the user presses Arrow Down or Arrow Up
+- **THEN** the next or previous result gains focus — the first or last result when none is focused — and is scrolled into view
 
 #### Scenario: Arrows leave the path filter
 
@@ -1147,3 +1191,185 @@ without disturbing scroll position, row focus, or an unfolded timeline.
 - **WHEN** the labels refresh on the timer
 - **THEN** the scroll position, the focused row, and any unfolded timeline are
   unchanged
+
+### Requirement: Viewer offers semantic search
+
+The viewer SHALL offer a query control that finds memory files by meaning and
+SHALL show the matching files ranked by similarity, each with its path, its
+description when it has one, and a short excerpt of its content. Each result
+SHALL carry the full text of its matching chunk and SHALL offer a disclosure
+that unfolds that chunk beneath the row; selecting the result's path SHALL open
+that file in the Reader.
+
+#### Scenario: Searching from the viewer
+
+- **WHEN** the user enters a query describing a topic a memory file covers
+- **THEN** the matching files are listed, ranked, each with its path and an excerpt, and the query is carried in the address so a reload keeps the results
+
+#### Scenario: A result opens the file
+
+- **WHEN** the user selects a search result
+- **THEN** the Reader opens that file at its latest version, as it does from the Files and Changes screens
+
+#### Scenario: A query with no match
+
+- **WHEN** the query matches no memory file
+- **THEN** the results area shows a clear empty state rather than an error
+
+#### Scenario: The first search builds the index
+
+- **WHEN** the user searches before the index exists and the model must be fetched
+- **THEN** the viewer reports that the index is being prepared and shows results once it is ready, rather than failing
+
+#### Scenario: A result unfolds its matching chunk
+
+- **WHEN** the user activates a result's disclosure control
+- **THEN** the full text of that result's matching chunk is shown beneath the row, with its line range, while the collapsed row keeps its short excerpt
+
+#### Scenario: Space unfolds the selected result
+
+- **WHEN** a result is selected on the Search screen and the user presses Space
+- **THEN** that result's matching chunk toggles open or closed
+
+#### Scenario: The path still opens the Reader
+
+- **WHEN** the user activates a result's path rather than its disclosure control
+- **THEN** the Reader opens that file, as before
+
+#### Scenario: A result with no chunk text
+
+- **WHEN** a result's matching chunk text is unavailable
+- **THEN** the disclosure shows a clear empty state rather than an error
+
+### Requirement: Search keeps the viewer read-only and same-origin
+
+The search surface SHALL NOT create, change, or delete any memory file or version
+record, SHALL keep the Content-Security-Policy as strict as the rest of the
+viewer, and SHALL request nothing from a third-party origin.
+
+#### Scenario: No memory is changed
+
+- **WHEN** the user searches, whatever the server does to the derived index
+- **THEN** no memory file or version record is created, changed, or deleted
+
+#### Scenario: The policy stays as it was
+
+- **WHEN** the search surface is loaded
+- **THEN** script stays restricted to the viewer's own origin, inline script stays forbidden, and no third-party source is requested
+
+
+### Requirement: Reader opens links between memory documents
+
+When the Reader renders a memory file's markdown, a link whose target resolves to an existing file under the memory root SHALL become an in-app link that opens that file in the Reader, in the current content and in every recorded version. Every other link SHALL keep the target written in the document.
+
+#### Scenario: Relative link to an existing memory file
+
+- **WHEN** a memory file contains a link such as `[alpha](projects/alpha.md)` and that file exists in the memory root
+- **THEN** the Reader renders the link so that following it opens that file in the Reader, without leaving the viewer
+
+#### Scenario: Link in a recorded version
+
+- **WHEN** the user selects a recorded version whose content links to another existing memory file
+- **THEN** that version's link opens the linked file in the Reader, and the screen still marks the shown version as historical
+
+#### Scenario: Link to a file that does not exist
+
+- **WHEN** a memory file links to a path under the memory root where no file exists
+- **THEN** the link keeps the target written in the document rather than becoming an in-app link
+
+#### Scenario: External link is untouched
+
+- **WHEN** a memory file links to `https://example.com` or a `mailto:` address
+- **THEN** the link keeps that target and is not turned into an in-app link
+
+#### Scenario: In-page fragment is untouched
+
+- **WHEN** a memory file links to `#section` within itself
+- **THEN** the link keeps that target and is not turned into an in-app link
+
+#### Scenario: Link to a directory is untouched
+
+- **WHEN** a memory file links to a path that is a directory under the memory root
+- **THEN** the link keeps the target written in the document rather than becoming an in-app link
+
+#### Scenario: Link with a fragment opens the file
+
+- **WHEN** a memory file links to `projects/alpha.md#notes` and that file exists
+- **THEN** the link opens `projects/alpha.md` in the Reader, and the viewer does not scroll to the fragment
+
+#### Scenario: Link text is preserved
+
+- **WHEN** a link to an existing memory file becomes an in-app link
+- **THEN** the text the author wrote for it is shown unchanged
+
+### Requirement: Memory-file links resolve against the shown file
+
+A relative link target SHALL resolve against the directory of the file being rendered, a target beginning with `/` SHALL resolve against the memory root, and a leading `/memories` SHALL be accepted as the rest of the tool accepts it. A target that resolves to the memory root itself SHALL NOT become an in-app file link.
+
+#### Scenario: Sibling link
+
+- **WHEN** `projects/alpha.md` links to `beta.md` and `projects/beta.md` exists
+- **THEN** the link opens `projects/beta.md` in the Reader
+
+#### Scenario: Parent-directory link that stays inside the root
+
+- **WHEN** `projects/alpha.md` links to `../MEMORY.md` and that file exists under the memory root
+- **THEN** the link opens `MEMORY.md` in the Reader
+
+#### Scenario: Root-relative link
+
+- **WHEN** a file in a nested directory links to `/notes/ideas.md` and `notes/ideas.md` exists
+- **THEN** the link opens `notes/ideas.md` in the Reader
+
+#### Scenario: Prefixed link
+
+- **WHEN** a memory file links to `/memories/notes/ideas.md` and `notes/ideas.md` exists
+- **THEN** the link opens `notes/ideas.md` in the Reader, as the same path without the prefix would
+
+#### Scenario: Link to the memory root itself
+
+- **WHEN** a memory file links to `/` or `/memories`
+- **THEN** the link keeps the target written in the document rather than becoming an in-app file link
+
+### Requirement: A link that escapes the memory root is refused
+
+A link whose target leaves the memory root by `..` traversal or by a symlink pointing outside SHALL be rendered as plain, non-clickable text instead of an in-app link, reusing the same path-safety rules as the rest of the tool.
+
+#### Scenario: Traversal link is not clickable
+
+- **WHEN** a memory file links to `../../secrets.txt`
+- **THEN** the Reader renders that link's text as plain, non-clickable text and it cannot be followed
+
+#### Scenario: Link through a symlink that leaves the root
+
+- **WHEN** a memory file links to a path whose symlink resolves outside the memory root
+- **THEN** the Reader renders that link's text as plain, non-clickable text and no content outside the root is reached
+
+#### Scenario: The refused text stays readable
+
+- **WHEN** a link is refused and rendered as text
+- **THEN** its text is still shown in the file's content, styled as ordinary text
+
+### Requirement: Document links keep the viewer read-only and script-strict
+
+Rewriting document links SHALL NOT create, change, or delete any memory file or version record, SHALL NOT widen the Content-Security-Policy, SHALL NOT expose content the Reader could not already render, and SHALL leave the raw markdown offered for copying exactly as written.
+
+#### Scenario: No memory is changed
+
+- **WHEN** the Reader renders a file whose links are rewritten
+- **THEN** no memory file or version record is created, changed, or deleted
+
+#### Scenario: The policy stays as it was
+
+- **WHEN** a page that shows a rewritten document link is requested
+- **THEN** its Content-Security-Policy is unchanged from the rest of the viewer
+
+#### Scenario: Copied markdown keeps the original targets
+
+- **WHEN** the user copies the shown file's markdown and it contains links that were rewritten for display
+- **THEN** the copied text holds the targets exactly as the source has them
+
+#### Scenario: A refused link exposes nothing
+
+- **WHEN** a link that escapes the memory root is rendered as text
+- **THEN** no content outside the memory root is fetched or shown

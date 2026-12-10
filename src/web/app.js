@@ -4,9 +4,11 @@
 // this file and serves it as is, with no build step.
 //
 // Addresses (design D3):
-//   /                              Changes (default), no filters in the URL
+//   /                              Dream (the last run) when one exists, else Changes
+//   /dream                         Dream: the last run's report
 //   /changes?span=24h|7d|all&path= Changes with filters
 //   /files?q=                      Files with a path filter
+//   /search?q=                     Search memory files by meaning
 //   /file?path=<rel>&version=<n>&from=changes|files
 //                                  Reader at the current or a recorded version
 //   /?path=<rel>                   legacy file address, translated to the Reader
@@ -24,14 +26,23 @@ var state = {
   filesView: null,
   filesList: null,
   filesCount: null,
+  searchResults: null,
+  searchCount: null,
   // The paths whose version timeline is unfolded, keyed by path so the state
   // survives a re-render and is shared by both list screens (spec: a file's
   // disclosure unfolds its version timeline).
   openTimeline: {},
+  // The search result paths whose matching chunk is unfolded, keyed by path so
+  // the state survives a re-render (spec: a search result unfolds its chunk).
+  openChunk: {},
   reader: null,
   readerBody: null,
   readerLines: null,
   readerHead: null,
+  // The Dream screen's report body and its data, so a live push can rebuild it
+  // (spec: `web-ui` — Dream screen shows the last run report).
+  dream: null,
+  dreamBody: null,
   // Where the Reader was opened from, so returning (Arrow Left or the back
   // link) restores the list, its filter, and the row cursor (design D10).
   returnAddress: null,
@@ -696,11 +707,22 @@ function translateLegacyAddress() {
 function parseRoute() {
   var path = location.pathname;
   var params = new URLSearchParams(location.search);
-  if (path === "/" || path === "/changes") {
+  if (path === "/") {
+    // The root shows the last run; when there is none, the Dream screen falls
+    // back to Changes (spec: root address lands on the last run / on Changes).
+    return { name: "dream", params: params, root: true };
+  }
+  if (path === "/dream") {
+    return { name: "dream", params: params, root: false };
+  }
+  if (path === "/changes") {
     return { name: "changes", params: params };
   }
   if (path === "/files") {
     return { name: "files", params: params };
+  }
+  if (path === "/search") {
+    return { name: "search", params: params };
   }
   if (path === "/file") {
     return { name: "file", params: params };
@@ -740,7 +762,7 @@ function render() {
     state.returnAddress = null;
     state.returnRowHref = null;
   }
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     state.pendingRowFocus = null;
   }
   // Drop the previous screen's rebuild hooks before the new screen claims them.
@@ -748,12 +770,16 @@ function render() {
   state.filesList = null;
   state.filesView = null;
   state.filesCount = null;
+  state.searchResults = null;
+  state.searchCount = null;
   state.readerBody = null;
   state.reader = null;
   state.readerLines = null;
   state.readerHead = null;
   state.readerOffered = null;
   state.readerUpdateBanner = null;
+  state.dream = null;
+  state.dreamBody = null;
   // Drop the previous screen's diagrams: a draw still in flight must not land
   // on the new screen (design D4).
   state.diagrams = [];
@@ -767,8 +793,14 @@ function render() {
     case "files":
       renderFiles(screen, state.route.params);
       break;
+    case "search":
+      renderSearch(screen, state.route.params);
+      break;
     case "file":
       renderReader(screen, state.route.params);
+      break;
+    case "dream":
+      renderDream(screen, state.route.params, state.route.root);
       break;
     default:
       renderNotFound(screen);
@@ -832,7 +864,16 @@ window.addEventListener("popstate", render);
 // The list the Reader returns to: the address it was opened from, or the origin
 // screen named by `from` when it was opened directly (design D10).
 function readerBackAddress(from) {
-  return state.returnAddress || (from === "files" ? "/files" : "/changes");
+  if (state.returnAddress) {
+    return state.returnAddress;
+  }
+  if (from === "files") {
+    return "/files";
+  }
+  if (from === "search") {
+    return "/search";
+  }
+  return "/changes";
 }
 
 // Return from the Reader to that list, restoring the row cursor there.
@@ -844,6 +885,9 @@ function returnToOrigin() {
 
 // The current list screen's filter input, or null on a screen without one.
 function currentFilter() {
+  if (state.route.name === "search") {
+    return screen.querySelector(".search-input");
+  }
   if (state.route.name !== "changes" && state.route.name !== "files") {
     return null;
   }
@@ -885,9 +929,20 @@ function focusCurrentFilter(event) {
   }
 }
 
+// Whether the open screen is a list whose rows the cursor walks: Changes,
+// Files, or Search (spec: keyboard shortcuts — the row cursor moves through
+// the current list).
+function isListScreen() {
+  return (
+    state.route.name === "changes" ||
+    state.route.name === "files" ||
+    state.route.name === "search"
+  );
+}
+
 // The focused row of the current list, or null on another screen (design D4).
 function focusedRow() {
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     return null;
   }
   var rows = screen.querySelectorAll(".rows a.row");
@@ -922,7 +977,7 @@ function toggleFocusedRow() {
 // then - at either end of the list, and on the Reader, the arrow keeps its
 // normal page scroll.
 function moveRowCursor(delta) {
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     return false;
   }
   var rows = Array.prototype.slice.call(screen.querySelectorAll(".rows a.row"));
@@ -971,7 +1026,7 @@ function restoreRowFocus() {
 document.addEventListener("keydown", function (event) {
   if (event.key === "Escape") {
     var focused = document.activeElement;
-    if (focused && focused.matches && focused.matches(".field input")) {
+    if (focused && focused.matches && focused.matches(".field input, .search-input")) {
       focused.blur();
     }
     return;
@@ -1004,6 +1059,10 @@ document.addEventListener("keydown", function (event) {
     case "2":
       event.preventDefault();
       navigate("/files", false);
+      return;
+    case "3":
+      event.preventDefault();
+      navigate("/search", false);
       return;
     case "s":
       event.preventDefault();
@@ -1528,6 +1587,183 @@ function loadFiles() {
     });
 }
 
+// ---------------------------------------------------------------- search --
+
+// The Search screen (spec: web-ui — Viewer offers semantic search): a query
+// box and the ranked results, one row per matching file. The query lives in
+// the address, so a reload keeps the results; a row opens the Reader, which
+// returns here (design D3, D10).
+function renderSearch(target, params) {
+  var query = params.get("q") || "";
+
+  var head = element("div", "screen-head");
+  head.appendChild(
+    element("p", "muted", "Find files by meaning, not just by name.")
+  );
+  var meta = element("span", "screen-meta");
+  state.searchCount = element("span", "count", "");
+  meta.appendChild(state.searchCount);
+  head.appendChild(meta);
+  target.appendChild(head);
+
+  var form = element("form", "search-form");
+  var input = document.createElement("input");
+  input.type = "search";
+  input.className = "search-input";
+  input.placeholder = "Search your memory";
+  input.value = query;
+  input.setAttribute("aria-label", "Search your memory");
+  form.appendChild(input);
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    navigate(searchAddress(input.value.trim()), false);
+  });
+  target.appendChild(form);
+
+  var results = element("div", "results");
+  state.searchResults = results;
+  target.appendChild(results);
+
+  if (query.trim() === "") {
+    results.appendChild(
+      element("p", "muted empty", "Type a query to search your memory.")
+    );
+    return;
+  }
+  // The first search may download the model and build the index, so say so
+  // rather than appearing to hang (spec: web-ui — the first search builds the
+  // index).
+  results.appendChild(element("p", "muted empty", "Preparing the index…"));
+  runSearch(query);
+  input.focus();
+}
+
+function searchAddress(query) {
+  return query ? "/search?q=" + encodeURIComponent(query) : "/search";
+}
+
+function runSearch(query) {
+  fetch("/api/search?q=" + encodeURIComponent(query))
+    .then(function (response) {
+      return response.json();
+    })
+    .then(function (data) {
+      if (!state.searchResults) {
+        return;
+      }
+      if (data.error) {
+        showNotice(data.error);
+        return;
+      }
+      clearNotice();
+      renderSearchResults(data);
+    })
+    .catch(function (error) {
+      showNotice("Cannot reach the viewer: " + error);
+    });
+}
+
+function renderSearchResults(data) {
+  var results = state.searchResults;
+  if (!results) {
+    return;
+  }
+  results.textContent = "";
+  var hits = data.results || [];
+  if (state.searchCount) {
+    state.searchCount.textContent =
+      hits.length === 0
+        ? ""
+        : hits.length + (hits.length === 1 ? " file" : " files");
+  }
+  if (hits.length === 0) {
+    results.appendChild(element("p", "muted empty", "No memories match that."));
+    return;
+  }
+  var rows = element("div", "rows");
+  hits.forEach(function (hit) {
+    rows.appendChild(searchEntry(hit));
+  });
+  results.appendChild(rows);
+  restoreRowFocus();
+}
+
+// One search result: the file's path, the matching excerpt under it, and the
+// line range. The row is a real link, so it opens the Reader like any other;
+// the disclosure unfolds the full matching chunk in place (spec: a search
+// result unfolds its matching chunk).
+function searchEntry(hit) {
+  var entry = element("div", "entry");
+  var wrap = element("div", "row-wrap");
+  var open = !!state.openChunk[hit.path];
+  var twisty = element("button", "twisty");
+  twisty.type = "button";
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  twisty.setAttribute("aria-label", "Matching text for " + hit.path);
+  twisty.addEventListener("click", function () {
+    toggleChunk(hit.path, entry, twisty, hit);
+  });
+  wrap.appendChild(twisty);
+
+  var row = link(readerAddress(hit.path, null, "search"), "", "row file-row");
+  var name = element("span", "file");
+  name.appendChild(element("span", "path", hit.path));
+  if (hit.excerpt) {
+    name.appendChild(element("span", "desc", hit.excerpt));
+  }
+  row.appendChild(name);
+  var meta = element("span", "meta");
+  meta.appendChild(
+    element("span", "lines", "lines " + hit.start_line + "-" + hit.end_line)
+  );
+  row.appendChild(meta);
+  wrap.appendChild(row);
+  entry.appendChild(wrap);
+
+  var panel = element("div", "chunk");
+  panel.hidden = !open;
+  entry.appendChild(panel);
+  if (open) {
+    renderChunk(panel, hit);
+  }
+  return entry;
+}
+
+// Fold or unfold a search result's matching chunk (spec: a search result
+// unfolds its matching chunk). The chunk text is already held, so no fetch is
+// made, and the open state is keyed by path so it survives a re-render.
+function toggleChunk(path, entry, twisty, hit) {
+  var open = !state.openChunk[path];
+  state.openChunk[path] = open;
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  var panel = entry.querySelector(".chunk");
+  if (!panel) {
+    return;
+  }
+  panel.hidden = !open;
+  if (open) {
+    renderChunk(panel, hit);
+  }
+}
+
+// The unfolded chunk: its line range and the full matching text as plain text,
+// inserted as text so it stays inert (spec: rendered content cannot execute
+// scripts; markdown rendering stays a Reader concern). An empty chunk says so
+// rather than showing nothing (spec: a result with no chunk text).
+function renderChunk(panel, hit) {
+  panel.textContent = "";
+  panel.appendChild(
+    element("p", "chunk-range", "lines " + hit.start_line + "-" + hit.end_line)
+  );
+  if (hit.chunk) {
+    panel.appendChild(element("div", "chunk-text", hit.chunk));
+  } else {
+    panel.appendChild(
+      element("p", "muted empty", "No matching text available.")
+    );
+  }
+}
+
 // Same-directory key; the root is the empty key (design D3).
 function directoryOf(path) {
   var slash = path.lastIndexOf("/");
@@ -1689,10 +1925,15 @@ function readerAddress(path, version, from) {
   return "/file?" + params.toString();
 }
 
-function loadFile(path, version) {
+function loadFile(path, version, from) {
   var address = "/api/file?path=" + encodeURIComponent(path);
   if (version) {
     address += "&version=" + encodeURIComponent(version);
+  }
+  // The Reader's origin travels with the request so a document link the server
+  // rewrites carries it, keeping the back link's list (design D5).
+  if (from) {
+    address += "&from=" + encodeURIComponent(from);
   }
   return fetch(address)
     .then(function (response) {
@@ -1851,7 +2092,7 @@ function renderReader(target, params) {
   state.readerBody = slot;
   target.appendChild(slot);
 
-  loadFile(path, version).then(function (result) {
+  loadFile(path, version, from).then(function (result) {
     if (state.readerBody === slot) {
       renderReaderData(result);
     }
@@ -2096,13 +2337,107 @@ function versionLink(data, seq) {
   return item;
 }
 
+// --------------------------------------------------------------- dream --
+//
+// The Dream screen (spec: `web-ui` — Dream screen shows the last run report):
+// the last consolidation run's report, rendered from `dreaming/last-run.md`
+// through the same file endpoint and markdown pipeline as the Reader. At `/`, a
+// store with no run falls back to the Changes screen; `/dream` shows an empty
+// state instead.
+var DREAM_PATH = "dreaming/last-run.md";
+
+function renderDream(target, params, isRoot) {
+  state.dream = { isRoot: !!isRoot, data: null };
+
+  var head = element("div", "screen-head dream-head");
+  head.appendChild(
+    element(
+      "p",
+      "muted",
+      "The most recent consolidation run: what it changed and the findings it proposes for review."
+    )
+  );
+  target.appendChild(head);
+
+  var slot = element("div", "dream-report");
+  state.dreamBody = slot;
+  target.appendChild(slot);
+
+  loadFile(DREAM_PATH, null, null).then(function (result) {
+    if (state.dreamBody !== slot) {
+      return;
+    }
+    if (result.status !== 200 || result.data.error) {
+      if (isRoot) {
+        fallBackToChanges(target);
+        return;
+      }
+      slot.appendChild(
+        element(
+          "p",
+          "muted empty",
+          "No dream run yet. Run the dream prompt to consolidate the store; its report will appear here."
+        )
+      );
+      return;
+    }
+    state.dream.data = result.data;
+    renderDreamData(result.data);
+  });
+}
+
+function renderDreamData(data) {
+  var slot = state.dreamBody;
+  if (!slot) {
+    return;
+  }
+  slot.textContent = "";
+  var body = element("div", "file-body");
+  // The server rendered and escaped this markdown; this is the same innerHTML
+  // trust boundary as the Reader (design D3).
+  body.innerHTML = data.html;
+  slot.appendChild(body);
+  state.diagrams = [];
+  state.diagramsToken += 1;
+  renderDiagrams(body);
+}
+
+// `/` with no last run shows the Changes screen; the address stays `/`.
+function fallBackToChanges(target) {
+  state.dream = null;
+  state.dreamBody = null;
+  state.route = { name: "changes", params: new URLSearchParams() };
+  markNav("changes");
+  target.textContent = "";
+  renderChanges(target, state.route.params);
+}
+
+// A live push moved the report: re-read and re-render it in place, without a
+// reload (spec: a run updates the report live).
+function refreshDream() {
+  var slot = state.dreamBody;
+  if (!slot) {
+    return;
+  }
+  loadFile(DREAM_PATH, null, null).then(function (result) {
+    if (state.dreamBody !== slot) {
+      return;
+    }
+    if (result.status !== 200 || result.data.error) {
+      return;
+    }
+    state.dream.data = result.data;
+    renderDreamData(result.data);
+  });
+}
+
 function renderNotFound(target) {
   var heading = document.createElement("h2");
   heading.textContent = "Not found";
   target.appendChild(heading);
   var body = document.createElement("p");
   body.appendChild(document.createTextNode("That address is not part of the viewer. "));
-  body.appendChild(link("/", "Go to Changes"));
+  body.appendChild(link("/changes", "Go to Changes"));
   target.appendChild(body);
 }
 
@@ -2153,6 +2488,12 @@ function applyPush(changes, files) {
     // The list rebuilds; an unfolded timeline re-derives from the fresh feed
     // (spec: an unfolded timeline stays current).
     renderFilesList();
+  }
+
+  if (state.route.name === "dream" && state.dreamBody) {
+    // A run rewrote the report: show the new one without a reload (spec: a run
+    // updates the report live).
+    refreshDream();
   }
 
   if (state.route.name === "file" && state.reader && state.reader.data) {

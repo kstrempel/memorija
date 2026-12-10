@@ -67,6 +67,8 @@ pub enum Command {
         #[arg(value_parser = timespan)]
         timespan: Option<crate::inspect::Timespan>,
     },
+    /// Search memory files by meaning
+    Search(SearchArgs),
 }
 
 /// The clap value parser for the `changes` timespan: grammar errors surface
@@ -90,6 +92,17 @@ pub struct ShowArgs {
     /// Render markdown even when stdout is piped
     #[arg(long)]
     pub render: bool,
+}
+
+/// Arguments of the `search` subcommand (spec: `cli-inspection`): a query and
+/// an optional scope path.
+#[derive(Debug, Clone, Default, Args)]
+pub struct SearchArgs {
+    /// What to search for
+    pub query: String,
+
+    /// Limit the search to files at or under this path
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -588,5 +601,36 @@ mod tests {
             err.to_string().contains("after its end"),
             "names the problem: {err}"
         );
+    }
+
+    #[test]
+    fn search_parses_a_query_and_an_optional_scope() {
+        match parse_command(&["search", "deploy notes"]).unwrap() {
+            Command::Search(args) => {
+                assert_eq!(args.query, "deploy notes");
+                assert_eq!(args.path, None);
+            }
+            other => panic!("expected search: {other:?}"),
+        }
+        match parse_command(&["search", "deploy", "projects/alpha"]).unwrap() {
+            Command::Search(args) => {
+                assert_eq!(args.query, "deploy");
+                assert_eq!(args.path.as_deref(), Some("projects/alpha"));
+            }
+            other => panic!("expected search: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn search_without_a_query_is_a_usage_error() {
+        let err = parse_command(&["search"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn help_search_prints_search_usage() {
+        let err = parse_command(&["help", "search"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+        assert!(err.to_string().contains("QUERY"), "names the query: {err}");
     }
 }

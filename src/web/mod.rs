@@ -67,10 +67,47 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsa
 struct WebState {
     root: PathBuf,
     events: watch::Receiver<String>,
+    searcher: Searcher,
+}
+
+/// A test-only fake search: `(query, scope) -> hits`.
+#[cfg(test)]
+type FakeSearch =
+    std::sync::Arc<dyn Fn(&str, &str) -> Result<Vec<crate::search::Hit>, String> + Send + Sync>;
+
+/// How the viewer runs a semantic search: the real local model, or a
+/// deterministic fake in tests so the endpoint can be exercised without
+/// loading the model.
+#[derive(Clone)]
+enum Searcher {
+    Real,
+    #[cfg(test)]
+    Fake(FakeSearch),
+}
+
+impl Searcher {
+    fn run(
+        &self,
+        root: &Path,
+        query: &str,
+        scope: &str,
+    ) -> Result<Vec<crate::search::Hit>, String> {
+        match self {
+            Searcher::Real => {
+                crate::search::search_with_model(root, query, scope, crate::search::DEFAULT_LIMIT)
+            }
+            #[cfg(test)]
+            Searcher::Fake(fake) => fake(query, scope),
+        }
+    }
 }
 
 /// The axum app of the viewer.
 pub fn app(root: PathBuf) -> Router {
+    app_with(root, Searcher::Real)
+}
+
+fn app_with(root: PathBuf, searcher: Searcher) -> Router {
     // The poller's baseline is taken before the channel is created, so no
     // movement between the two can be missed.
     let initial_signal = MovementSignal::of(&root);
@@ -80,6 +117,7 @@ pub fn app(root: PathBuf) -> Router {
         .route("/", get(shell))
         .route("/changes", get(shell))
         .route("/files", get(shell))
+        .route("/search", get(shell))
         .route("/file", get(shell))
         .route("/app.css", get(app_css))
         .route("/app.js", get(app_js))
@@ -90,12 +128,14 @@ pub fn app(root: PathBuf) -> Router {
         .route("/favicon.ico", get(favicon_ico))
         .route("/api/changes", get(api_changes))
         .route("/api/files", get(api_files))
+        .route("/api/search", get(api_search))
         .route("/api/file", get(api_file))
         .route("/api/events", get(api_events))
         .fallback(fallback)
         .with_state(WebState {
             root,
             events: receiver,
+            searcher,
         })
 }
 
@@ -457,6 +497,9 @@ struct FileQuery {
     path: String,
     /// Optional recorded version; absent means the file's current content.
     version: Option<String>,
+    /// The Reader's origin (`files` or `changes`); a rewritten document link
+    /// carries it so the back link keeps its list (design D5).
+    from: Option<String>,
 }
 
 /// The Changes feed and the all-files index from one scan (design D1, D3, D4):
@@ -735,6 +778,82 @@ async fn api_files(State(state): State<WebState>) -> ApiResult<FilesResponse> {
     Ok((StatusCode::OK, Json(FilesResponse { files })))
 }
 
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    /// Optional scope: only files at or under this path.
+    path: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SearchHit {
+    path: String,
+    score: f32,
+    start_line: usize,
+    end_line: usize,
+    excerpt: String,
+    /// The full text of the matching chunk, so the viewer can unfold it.
+    chunk: String,
+}
+
+#[derive(Serialize)]
+struct SearchResponse {
+    query: String,
+    results: Vec<SearchHit>,
+}
+
+/// `GET /api/search?q=…[&path=…]`: memory files matching the query by meaning,
+/// ranked, each with an excerpt and the full matching chunk (spec: `web-ui` —
+/// Viewer offers semantic search). The index is refreshed and the model loaded
+/// on demand, which can
+/// take a while on first use; the client shows a "preparing" state meanwhile.
+/// A missing query is a clear 400. Nothing here changes a memory file or a
+/// version record.
+async fn api_search(
+    State(state): State<WebState>,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<SearchResponse> {
+    let q = query.q.trim().to_string();
+    if q.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "a query is required".to_string(),
+        ));
+    }
+    let scope = query.path.unwrap_or_default();
+    let root = state.root.clone();
+    let searcher = state.searcher.clone();
+    let asked = q.clone();
+    let hits = tokio::task::spawn_blocking(move || searcher.run(&root, &asked, &scope))
+        .await
+        .map_err(|e| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the search task failed: {e}"),
+            )
+        })?;
+    match hits {
+        Ok(hits) => Ok((
+            StatusCode::OK,
+            Json(SearchResponse {
+                query: q,
+                results: hits
+                    .into_iter()
+                    .map(|hit| SearchHit {
+                        path: hit.path,
+                        score: hit.score,
+                        start_line: hit.start_line,
+                        end_line: hit.end_line,
+                        excerpt: hit.excerpt,
+                        chunk: hit.chunk,
+                    })
+                    .collect(),
+            }),
+        )),
+        Err(message) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message)),
+    }
+}
+
 /// `GET /api/file?path=…[&version=…]`: one memory file rendered as HTML, with
 /// its latest recorded version and version timeline (design D4). Without
 /// `version` the current content is rendered; with it, that record's content.
@@ -776,6 +895,13 @@ async fn api_file(
     }
     let rel = crate::ops::rel_key(&state.root, &target)
         .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    // A rewritten document link carries the Reader's origin so its back link
+    // keeps the list it came from (design D5); anything unexpected is
+    // `changes`, the Reader's own default.
+    let from = match query.from.as_deref() {
+        Some("files") => "files",
+        _ => "changes",
+    };
     let store = crate::versions::store_dir(&state.root);
     let records = crate::versions::read(&store, &rel)
         .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
@@ -797,7 +923,7 @@ async fn api_file(
                 latest_version,
                 true,
                 content.lines().count(),
-                markdown::render(&content),
+                markdown::render(&content, &state.root, &rel, from),
                 content,
                 records.last().and_then(|record| record.description.clone()),
             )
@@ -816,7 +942,7 @@ async fn api_file(
                 Some(record.seq),
                 Some(record.seq) == latest_version,
                 record.content.lines().count(),
-                markdown::render(&record.content),
+                markdown::render(&record.content, &state.root, &rel, from),
                 record.content,
                 description,
             )
@@ -855,6 +981,33 @@ mod tests {
             axum::serve(listener, app(root)).await.unwrap();
         });
         port
+    }
+
+    /// Serve the app with a fake searcher, so the search endpoint is exercised
+    /// without loading the real model.
+    async fn spawn_app_with(root: PathBuf, searcher: Searcher) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app_with(root, searcher))
+                .await
+                .unwrap();
+        });
+        port
+    }
+
+    /// A fake searcher returning one hit built from the query.
+    fn one_hit_searcher() -> Searcher {
+        Searcher::Fake(std::sync::Arc::new(|query, _scope| {
+            Ok(vec![crate::search::Hit {
+                path: "deploy.md".to_string(),
+                score: 0.9,
+                start_line: 1,
+                end_line: 2,
+                excerpt: format!("how to {query}"),
+                chunk: format!("how to {query}"),
+            }])
+        }))
     }
 
     /// A blocking HTTP GET over a raw TCP connection (no client dependency).
@@ -971,7 +1124,14 @@ mod tests {
         let root = root::root_in(&temp_dir("web-shell"));
         let port = spawn_app(root).await;
 
-        for path in ["/", "/changes", "/files", "/file", "/not-a-screen"] {
+        for path in [
+            "/",
+            "/dream",
+            "/changes",
+            "/files",
+            "/file",
+            "/not-a-screen",
+        ] {
             let raw = raw_get(port, path);
             let (status, _, body) = split_response(&raw);
             assert_eq!(status, 200, "{path}: {body}");
@@ -1000,13 +1160,16 @@ mod tests {
                     "{path} points the icon at its own origin: {icon}"
                 );
             }
-            // The header navigation offers the two navigable screens only: the
-            // Reader is a detail view reached from a row, not a tab (design D1).
+            // The header navigation offers the navigable screens only: the
+            // Reader is a detail view reached from a row, not a tab, and the
+            // Dream screen is the first entry (design D1).
             assert!(
-                body.contains(r#"data-screen="changes""#)
+                body.contains(r#"data-screen="dream""#)
+                    && body.contains(r#"data-screen="changes""#)
                     && body.contains(r#"data-screen="files""#)
+                    && body.contains(r#"data-screen="search""#)
                     && !body.contains(r#"data-screen="file""#),
-                "{path} navigates Changes and Files with no Reader entry: {body}"
+                "{path} navigates Dream, Changes, Files, and Search with no Reader entry: {body}"
             );
             // The header also offers the shortcuts help, and its dialog is
             // served closed carrying the full key list (design D6, D7).
@@ -1642,6 +1805,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn served_app_js_carries_the_dream_screen_and_root_fallback() {
+        let root = root::root_in(&temp_dir("web-dream"));
+        let port = spawn_app(root).await;
+
+        let (status, js) = http_get(port, "/app.js");
+        assert_eq!(status, 200, "{js}");
+        assert!(
+            js.contains(r#""/dream""#) && js.contains("function renderDream"),
+            "the client routes and renders the Dream screen: {js}"
+        );
+        assert!(
+            js.contains("dreaming/last-run.md"),
+            "the Dream screen reads the last run report: {js}"
+        );
+        assert!(
+            js.contains("name: \"dream\", params: params, root: true"),
+            "the root address maps to the Dream screen: {js}"
+        );
+        assert!(
+            js.contains("function fallBackToChanges"),
+            "the root falls back to Changes when there is no run: {js}"
+        );
+        assert!(
+            js.contains("function refreshDream"),
+            "the Dream screen follows the live stream: {js}"
+        );
+        assert!(
+            js.contains("history.replaceState(null, \"\", \"/file?path=\""),
+            "the legacy file address still translates to the Reader: {js}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn api_file_renders_markdown_with_version_metadata() {
         let root = root::root_in(&temp_dir("web-file"));
         std::fs::create_dir_all(&root).unwrap();
@@ -1676,6 +1872,128 @@ mod tests {
             json["history"],
             serde_json::json!([]),
             "no version strip without records"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_file_rewrites_document_links_to_the_reader_address() {
+        let home = temp_dir("web-file-links");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        std::fs::write(root.join("MEMORY.md"), "root\n").unwrap();
+        std::fs::write(
+            root.join("projects/alpha.md"),
+            "See [beta](beta.md) and [up](../MEMORY.md).\n\n[bad](../../secrets.txt)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("projects/beta.md"), "beta\n").unwrap();
+        seed_store(
+            &root,
+            &[
+                (
+                    "projects/alpha.md",
+                    1,
+                    "Old [beta](beta.md)\n",
+                    "create",
+                    "2027-01-01T10:00:00Z",
+                ),
+                (
+                    "projects/alpha.md",
+                    2,
+                    "Newer [beta](beta.md)\n",
+                    "edit",
+                    "2027-01-02T10:00:00Z",
+                ),
+            ],
+        );
+        let port = spawn_app(root).await;
+
+        // The current content rewrites a relative link and a `../` link, and
+        // refuses a traversal link, carrying the Reader origin.
+        let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&from=files");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="/file?path=projects/beta.md&amp;from=files""#),
+            "the sibling link: {html}"
+        );
+        assert!(
+            html.contains(r#"href="/file?path=MEMORY.md&amp;from=files""#),
+            "the parent link: {html}"
+        );
+        assert!(
+            !html.contains("secrets.txt\""),
+            "the escape is not an anchor: {html}"
+        );
+
+        // A recorded version's links are rewritten too, with the origin default
+        // when the request names none.
+        let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&version=1");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["is_current"], false, "{json}");
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="/file?path=projects/beta.md&amp;from=changes""#),
+            "a past version's link: {html}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_dream_report_and_its_proposals_are_served() {
+        let home = temp_dir("web-dream-report");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("dreaming/findings")).unwrap();
+        std::fs::write(
+            root.join("dreaming/last-run.md"),
+            "# Dream - last run\n\nFinished: 2026-12-10 16:31 CET (scope: whole store)\n\n\
+             ## Proposed documents\n\n\
+             - [pgvector vs sqlite-vec](findings/2026-12-10-pgvector-vs-sqlite-vec.md)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md"),
+            "status: proposed\n\n# pgvector vs sqlite-vec\n\nFor `projects/memorija/vector-search-exploration.md`.\n",
+        )
+        .unwrap();
+        let port = spawn_app(root).await;
+
+        // `/` serves the shell the client turns into the Dream screen.
+        let (status, shell) = http_get(port, "/");
+        assert_eq!(status, 200, "{shell}");
+        assert!(shell.contains("/app.js"), "{shell}");
+
+        // The report renders, and its link to the proposal is rewritten to the
+        // Reader address, so following it opens the proposal.
+        let (status, body) = http_get(port, "/api/file?path=dreaming/last-run.md");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains("Finished: 2026-12-10 16:31 CET"),
+            "the report body renders: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"href="/file?path=dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md&amp;from=changes""#
+            ),
+            "the report links its proposal: {html}"
+        );
+
+        // The proposal itself opens through the Reader.
+        let (status, body) = http_get(
+            port,
+            "/api/file?path=dreaming/findings/2026-12-10-pgvector-vs-sqlite-vec.md",
+        );
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            json["html"]
+                .as_str()
+                .unwrap()
+                .contains("pgvector vs sqlite-vec"),
+            "the proposal renders: {json}"
         );
     }
 
@@ -2260,6 +2578,14 @@ mod tests {
             "function highestVersion",
             // Space toggles the selected row's timeline (task 8.1).
             "function toggleFocusedRow",
+            // A search result unfolds its matching chunk in place, and the row
+            // cursor reaches the Search screen (spec: a search result unfolds
+            // its matching chunk; keyboard shortcuts drive the viewer).
+            "function searchEntry",
+            "function toggleChunk",
+            "function renderChunk",
+            "openChunk",
+            "function isListScreen",
         ] {
             assert!(js.contains(marker), "app.js carries `{marker}`");
         }
@@ -2280,6 +2606,8 @@ mod tests {
             ".row.group-row",
             ".timeline",
             ".timeline .tl-row",
+            ".chunk",
+            ".chunk .chunk-text",
         ] {
             assert!(css.contains(marker), "app.css carries `{marker}`");
         }
@@ -2326,6 +2654,110 @@ mod tests {
             version: None,
             description: None,
             message: Some("test change".to_string()),
+            query: None,
         }
+    }
+
+    // --- search (spec: web-ui — Viewer offers semantic search) ---
+
+    /// Every file under `dir`, as sorted `relative path -> contents` pairs.
+    fn dir_snapshot(dir: &Path) -> Vec<(String, String)> {
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if let Ok(rel) = path.strip_prefix(base) {
+                    let content = std::fs::read_to_string(&path).unwrap_or_default();
+                    out.push((rel.to_string_lossy().to_string(), content));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_search_screen_is_served() {
+        let home = temp_dir("web-search-screen");
+        let root = root::root_in(&home);
+        let port = spawn_app(root).await;
+        let raw = raw_get(port, "/search");
+        let (status, _head, body) = split_response(&raw);
+        assert_eq!(status, 200);
+        assert!(body.contains("Search"), "the nav offers Search: {body}");
+        assert!(body.contains("app.js"), "{body}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_search_returns_ranked_results_with_excerpts() {
+        let home = temp_dir("web-search-results");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        std::fs::write(root.join("deploy.md"), "how to deploy\n").unwrap();
+        let port = spawn_app_with(root, one_hit_searcher()).await;
+
+        let raw = raw_get(port, "/api/search?q=deploy");
+        let (status, _head, body) = split_response(&raw);
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["query"], "deploy");
+        assert_eq!(json["results"][0]["path"], "deploy.md");
+        assert!(
+            json["results"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("deploy")
+        );
+        assert!(
+            json["results"][0]["chunk"]
+                .as_str()
+                .unwrap()
+                .contains("deploy"),
+            "the result carries the matching chunk: {body}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_search_without_a_query_is_a_bad_request() {
+        let home = temp_dir("web-search-empty");
+        let root = root::root_in(&home);
+        let port = spawn_app_with(
+            root,
+            Searcher::Fake(std::sync::Arc::new(|_q, _s| Ok(Vec::new()))),
+        )
+        .await;
+
+        let raw = raw_get(port, "/api/search?q=");
+        let (status, _head, _body) = split_response(&raw);
+        assert_eq!(status, 400);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_search_does_not_change_memory_or_versions() {
+        let home = temp_dir("web-search-readonly");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        std::fs::write(root.join("notes.md"), "deploy notes\n").unwrap();
+        let store = crate::versions::store_dir(&root);
+        let before_root = dir_snapshot(&root);
+        let before_store = dir_snapshot(&store);
+
+        let port = spawn_app_with(root.clone(), one_hit_searcher()).await;
+        let raw = raw_get(port, "/api/search?q=deploy");
+        let (status, _head, _body) = split_response(&raw);
+        assert_eq!(status, 200);
+
+        assert_eq!(dir_snapshot(&root), before_root, "memory files unchanged");
+        assert_eq!(
+            dir_snapshot(&store),
+            before_store,
+            "version store unchanged"
+        );
     }
 }

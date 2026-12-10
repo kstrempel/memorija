@@ -55,19 +55,89 @@ pub fn store_dir(root: &Path) -> PathBuf {
     }
 }
 
-/// Append one record for `rel_path` with the next per-path sequence number.
-/// `description` is the description in effect for this version, or `None` for
-/// a file that has none; `message` is what the change did, or `None` for a
-/// command that supplies none (`describe`).
-pub fn append(
+/// An exclusive advisory lock over one version store, held for the duration of
+/// a mutation. Dropping it releases the lock.
+pub struct StoreLock {
+    _file: std::fs::File,
+}
+
+/// Take the store's exclusive advisory lock, blocking until it is free, and
+/// create the store directory first so the lock file's parent exists. The lock
+/// file is named `.lock`, so the store scans — which read only `*.jsonl` — do
+/// not see it.
+pub fn lock(store: &Path) -> Result<StoreLock, String> {
+    std::fs::create_dir_all(store).map_err(|e| {
+        format!(
+            "Error: cannot create the version store {}: {e}",
+            store.display()
+        )
+    })?;
+    let path = store.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| {
+            format!(
+                "Error: cannot open the version store lock {}: {e}",
+                path.display()
+            )
+        })?;
+    file.lock().map_err(|e| {
+        format!(
+            "Error: cannot lock the version store {}: {e}",
+            store.display()
+        )
+    })?;
+    Ok(StoreLock { _file: file })
+}
+
+/// A record that has been appended but not committed. Dropping it without
+/// [`PendingRecord::commit`] truncates the store file back to the length it had
+/// before the append, so a change that does not land leaves no record.
+pub struct PendingRecord {
+    file: PathBuf,
+    len_before: u64,
+    record: Record,
+    committed: bool,
+}
+
+impl PendingRecord {
+    /// Keep the record: the change it describes has landed.
+    pub fn commit(mut self) -> Record {
+        self.committed = true;
+        self.record.clone()
+    }
+}
+
+impl Drop for PendingRecord {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&self.file)
+        {
+            let _ = file.set_len(self.len_before);
+        }
+    }
+}
+
+/// Append one record for `rel_path` with the next per-path sequence number and
+/// return a guard that keeps it. `description` is the description in effect for
+/// this version, or `None` for a file that has none; `message` is what the
+/// change did, or `None` for a command that supplies none (`describe`). The
+/// guard must be [`PendingRecord::commit`]ed once the change has landed; the
+/// caller holds the store [`lock`] around the append and that landing.
+pub fn append_pending(
     store: &Path,
     rel_path: &str,
     content: &str,
     cause: &str,
     description: Option<&str>,
     message: Option<&str>,
-) -> Result<Record, String> {
+) -> Result<PendingRecord, String> {
     let file = record_file(store, rel_path)?;
+    let len_before = std::fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
     let seq = latest_seq(&file)? + 1;
     let record = Record {
         path: rel_path.to_string(),
@@ -104,7 +174,12 @@ pub fn append(
                 file.display()
             )
         })?;
-    Ok(record)
+    Ok(PendingRecord {
+        file,
+        len_before,
+        record,
+        committed: false,
+    })
 }
 
 /// All records for `rel_path`, oldest first; empty when the path has none.
@@ -301,9 +376,9 @@ mod tests {
         temp_dir(label)
     }
 
-    /// `append` for tests that do not care about a message — the common case,
-    /// matching records written before messages existed. Message-specific tests
-    /// call `super::append` directly.
+    /// `append_pending` for tests that do not care about a message — the common
+    /// case, matching records written before messages existed. Message-specific
+    /// tests call `super::append_pending` directly.
     fn append(
         store: &Path,
         rel_path: &str,
@@ -311,7 +386,8 @@ mod tests {
         cause: &str,
         description: Option<&str>,
     ) -> Result<Record, String> {
-        super::append(store, rel_path, content, cause, description, None)
+        super::append_pending(store, rel_path, content, cause, description, None)
+            .map(|pending| pending.commit())
     }
 
     #[test]
@@ -364,7 +440,7 @@ mod tests {
     #[test]
     fn message_round_trips_and_defaults_to_absent() {
         let store = setup("versions-message");
-        let with = super::append(
+        let with = super::append_pending(
             &store,
             "notes.txt",
             "one\n",
@@ -372,10 +448,13 @@ mod tests {
             None,
             Some("first change"),
         )
-        .unwrap();
+        .unwrap()
+        .commit();
         assert_eq!(with.message.as_deref(), Some("first change"));
         let without =
-            super::append(&store, "notes.txt", "two\n", "str_replace", None, None).unwrap();
+            super::append_pending(&store, "notes.txt", "two\n", "str_replace", None, None)
+                .unwrap()
+                .commit();
         assert_eq!(without.message, None, "an omitted message is absent");
 
         let records = read(&store, "notes.txt").unwrap();
@@ -386,7 +465,7 @@ mod tests {
     #[test]
     fn a_message_is_not_inherited_from_the_previous_version() {
         let store = setup("versions-message-not-inherited");
-        super::append(
+        super::append_pending(
             &store,
             "notes.txt",
             "one\n",
@@ -394,8 +473,9 @@ mod tests {
             None,
             Some("created"),
         )
-        .unwrap();
-        super::append(
+        .unwrap()
+        .commit();
+        super::append_pending(
             &store,
             "notes.txt",
             "two\n",
@@ -403,7 +483,8 @@ mod tests {
             None,
             Some("edited"),
         )
-        .unwrap();
+        .unwrap()
+        .commit();
 
         let records = read(&store, "notes.txt").unwrap();
         assert_eq!(records[0].message.as_deref(), Some("created"));
@@ -629,5 +710,87 @@ mod tests {
                 "round trip of {path:?}"
             );
         }
+    }
+
+    #[test]
+    fn store_lock_serializes_two_acquirers() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let store = setup("versions-lock");
+        let held = lock(&store).unwrap();
+        let second_store = store.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _second = lock(&second_store).unwrap();
+            tx.send(()).unwrap();
+        });
+
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the second lock is held while the first is"
+        );
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the second lock proceeds once the first is released");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_is_not_a_store_record() {
+        let store = setup("versions-lock-file");
+        let _held = lock(&store).unwrap();
+        let path = store.join(".lock");
+        assert!(path.is_file(), "the lock file exists");
+        assert_ne!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("jsonl"),
+            "the store scans skip it because it is not a *.jsonl file"
+        );
+    }
+
+    #[test]
+    fn a_dropped_pending_record_is_rolled_back() {
+        let store = setup("versions-pending-rollback");
+        append(&store, "notes.txt", "one\n", "create", None).unwrap();
+
+        {
+            let _pending = append_pending(
+                &store,
+                "notes.txt",
+                "two\n",
+                "str_replace",
+                None,
+                Some("edit"),
+            )
+            .unwrap();
+            // Dropped without commit.
+        }
+
+        let records = read(&store, "notes.txt").unwrap();
+        assert_eq!(records.len(), 1, "the uncommitted record is removed");
+        assert_eq!(records[0].content, "one\n");
+    }
+
+    #[test]
+    fn a_committed_pending_record_is_kept() {
+        let store = setup("versions-pending-commit");
+        append(&store, "notes.txt", "one\n", "create", None).unwrap();
+
+        let record = append_pending(
+            &store,
+            "notes.txt",
+            "two\n",
+            "str_replace",
+            None,
+            Some("edit"),
+        )
+        .unwrap()
+        .commit();
+
+        assert_eq!(record.seq, 2);
+        let records = read(&store, "notes.txt").unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].content, "two\n");
     }
 }
