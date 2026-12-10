@@ -31,6 +31,9 @@ var state = {
   // survives a re-render and is shared by both list screens (spec: a file's
   // disclosure unfolds its version timeline).
   openTimeline: {},
+  // The search result paths whose matching chunk is unfolded, keyed by path so
+  // the state survives a re-render (spec: a search result unfolds its chunk).
+  openChunk: {},
   reader: null,
   readerBody: null,
   readerLines: null,
@@ -746,7 +749,7 @@ function render() {
     state.returnAddress = null;
     state.returnRowHref = null;
   }
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     state.pendingRowFocus = null;
   }
   // Drop the previous screen's rebuild hooks before the new screen claims them.
@@ -908,9 +911,20 @@ function focusCurrentFilter(event) {
   }
 }
 
+// Whether the open screen is a list whose rows the cursor walks: Changes,
+// Files, or Search (spec: keyboard shortcuts — the row cursor moves through
+// the current list).
+function isListScreen() {
+  return (
+    state.route.name === "changes" ||
+    state.route.name === "files" ||
+    state.route.name === "search"
+  );
+}
+
 // The focused row of the current list, or null on another screen (design D4).
 function focusedRow() {
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     return null;
   }
   var rows = screen.querySelectorAll(".rows a.row");
@@ -945,7 +959,7 @@ function toggleFocusedRow() {
 // then - at either end of the list, and on the Reader, the arrow keeps its
 // normal page scroll.
 function moveRowCursor(delta) {
-  if (state.route.name !== "changes" && state.route.name !== "files") {
+  if (!isListScreen()) {
     return false;
   }
   var rows = Array.prototype.slice.call(screen.querySelectorAll(".rows a.row"));
@@ -1657,13 +1671,21 @@ function renderSearchResults(data) {
 }
 
 // One search result: the file's path, the matching excerpt under it, and the
-// line range. The row is a real link, so it opens the Reader like any other.
+// line range. The row is a real link, so it opens the Reader like any other;
+// the disclosure unfolds the full matching chunk in place (spec: a search
+// result unfolds its matching chunk).
 function searchEntry(hit) {
   var entry = element("div", "entry");
   var wrap = element("div", "row-wrap");
-  var spacer = element("span", "twisty static");
-  spacer.setAttribute("aria-hidden", "true");
-  wrap.appendChild(spacer);
+  var open = !!state.openChunk[hit.path];
+  var twisty = element("button", "twisty");
+  twisty.type = "button";
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  twisty.setAttribute("aria-label", "Matching text for " + hit.path);
+  twisty.addEventListener("click", function () {
+    toggleChunk(hit.path, entry, twisty, hit);
+  });
+  wrap.appendChild(twisty);
 
   var row = link(readerAddress(hit.path, null, "search"), "", "row file-row");
   var name = element("span", "file");
@@ -1679,7 +1701,49 @@ function searchEntry(hit) {
   row.appendChild(meta);
   wrap.appendChild(row);
   entry.appendChild(wrap);
+
+  var panel = element("div", "chunk");
+  panel.hidden = !open;
+  entry.appendChild(panel);
+  if (open) {
+    renderChunk(panel, hit);
+  }
   return entry;
+}
+
+// Fold or unfold a search result's matching chunk (spec: a search result
+// unfolds its matching chunk). The chunk text is already held, so no fetch is
+// made, and the open state is keyed by path so it survives a re-render.
+function toggleChunk(path, entry, twisty, hit) {
+  var open = !state.openChunk[path];
+  state.openChunk[path] = open;
+  twisty.setAttribute("aria-expanded", open ? "true" : "false");
+  var panel = entry.querySelector(".chunk");
+  if (!panel) {
+    return;
+  }
+  panel.hidden = !open;
+  if (open) {
+    renderChunk(panel, hit);
+  }
+}
+
+// The unfolded chunk: its line range and the full matching text as plain text,
+// inserted as text so it stays inert (spec: rendered content cannot execute
+// scripts; markdown rendering stays a Reader concern). An empty chunk says so
+// rather than showing nothing (spec: a result with no chunk text).
+function renderChunk(panel, hit) {
+  panel.textContent = "";
+  panel.appendChild(
+    element("p", "chunk-range", "lines " + hit.start_line + "-" + hit.end_line)
+  );
+  if (hit.chunk) {
+    panel.appendChild(element("div", "chunk-text", hit.chunk));
+  } else {
+    panel.appendChild(
+      element("p", "muted empty", "No matching text available.")
+    );
+  }
 }
 
 // Same-directory key; the root is the empty key (design D3).

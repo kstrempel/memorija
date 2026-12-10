@@ -270,13 +270,16 @@ struct Index {
 }
 
 /// One search result: a memory file, its best-matching score, the line range of
-/// the matching chunk, and a short excerpt.
+/// the matching chunk, the full text of that chunk, and a short excerpt of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub path: String,
     pub score: f32,
     pub start_line: usize,
     pub end_line: usize,
+    /// The full text of the matching chunk.
+    pub chunk: String,
+    /// The first [`EXCERPT_CHARS`] characters of `chunk`.
     pub excerpt: String,
 }
 
@@ -565,12 +568,16 @@ fn rank(
     let mut hits: Vec<Hit> = best
         .into_values()
         .filter(|(score, _)| *score >= MIN_SCORE)
-        .map(|(score, record)| Hit {
-            path: record.path.clone(),
-            score,
-            start_line: record.start_line,
-            end_line: record.end_line,
-            excerpt: excerpt_of(root, record),
+        .map(|(score, record)| {
+            let chunk = chunk_of(root, record);
+            Hit {
+                path: record.path.clone(),
+                score,
+                start_line: record.start_line,
+                end_line: record.end_line,
+                excerpt: truncate_chars(&chunk, EXCERPT_CHARS),
+                chunk,
+            }
         })
         .collect();
     hits.sort_by(|a, b| {
@@ -598,9 +605,9 @@ fn in_scope(path: &str, scope: &str) -> bool {
     path == scope || path.starts_with(&format!("{scope}/"))
 }
 
-/// The excerpt shown for a hit: the matching chunk's lines, read from the file
-/// (the index holds vectors, not text) and shortened.
-fn excerpt_of(root: &Path, record: &ChunkRecord) -> String {
+/// The matching chunk's text for a hit: its lines, read from the file (the index
+/// holds vectors, not text). The hit's excerpt is this text shortened.
+fn chunk_of(root: &Path, record: &ChunkRecord) -> String {
     let path = record
         .path
         .split('/')
@@ -611,8 +618,7 @@ fn excerpt_of(root: &Path, record: &ChunkRecord) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let start = record.start_line.saturating_sub(1).min(lines.len());
     let end = record.end_line.min(lines.len()).max(start);
-    let text = lines[start..end].join("\n");
-    truncate_chars(&text, EXCERPT_CHARS)
+    lines[start..end].join("\n")
 }
 
 /// Cosine similarity of two vectors, or 0 when either has no magnitude.
@@ -1040,6 +1046,30 @@ mod tests {
             hits[0].excerpt.contains("deployment"),
             "{}",
             hits[0].excerpt
+        );
+    }
+
+    #[test]
+    fn a_hit_carries_the_full_chunk_and_a_short_excerpt() {
+        let root = setup("chunk-and-excerpt");
+        // Longer than EXCERPT_CHARS, so the excerpt is a shortened chunk.
+        let content = "deploy ".repeat(200);
+        write(&root, "notes.md", &content);
+        let mut embedder = FakeEmbedder::new(256);
+        let hits = search(&root, &mut embedder, "deploy", "", DEFAULT_LIMIT).unwrap();
+        assert!(
+            hits[0].chunk.chars().count() > EXCERPT_CHARS,
+            "the chunk is the full matching text: {}",
+            hits[0].chunk.len()
+        );
+        assert_eq!(
+            hits[0].excerpt,
+            truncate_chars(&hits[0].chunk, EXCERPT_CHARS),
+            "the excerpt is the chunk shortened"
+        );
+        assert!(
+            hits[0].chunk.starts_with(&hits[0].excerpt.trim_end_matches('…')),
+            "the excerpt is a prefix of the chunk"
         );
     }
 

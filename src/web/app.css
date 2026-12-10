@@ -675,6 +675,29 @@ h2 {
   white-space: nowrap;
 }
 
+/* The unfolded search result chunk (spec: a search result unfolds its matching
+   chunk): the line range and the full matching text as plain, wrapped text,
+   aligned under the row like the timeline. */
+.chunk {
+  border-top: 1px dashed var(--rule);
+  background: var(--panel-alt);
+  padding: 0.4rem 0.75rem 0.5rem 1.85rem;
+}
+.chunk[hidden] { display: none; }
+.chunk .chunk-range {
+  margin: 0 0 0.3rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+.chunk .chunk-text {
+  margin: 0;
+  color: var(--ink);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .row .when {
   color: var(--muted);
   white-space: nowrap;

@@ -789,6 +789,8 @@ struct SearchHit {
     start_line: usize,
     end_line: usize,
     excerpt: String,
+    /// The full text of the matching chunk, so the viewer can unfold it.
+    chunk: String,
 }
 
 #[derive(Serialize)]
@@ -798,8 +800,9 @@ struct SearchResponse {
 }
 
 /// `GET /api/search?q=…[&path=…]`: memory files matching the query by meaning,
-/// ranked, each with an excerpt (spec: `web-ui` — Viewer offers semantic
-/// search). The index is refreshed and the model loaded on demand, which can
+/// ranked, each with an excerpt and the full matching chunk (spec: `web-ui` —
+/// Viewer offers semantic search). The index is refreshed and the model loaded
+/// on demand, which can
 /// take a while on first use; the client shows a "preparing" state meanwhile.
 /// A missing query is a clear 400. Nothing here changes a memory file or a
 /// version record.
@@ -839,6 +842,7 @@ async fn api_search(
                         start_line: hit.start_line,
                         end_line: hit.end_line,
                         excerpt: hit.excerpt,
+                        chunk: hit.chunk,
                     })
                     .collect(),
             }),
@@ -991,6 +995,7 @@ mod tests {
                 start_line: 1,
                 end_line: 2,
                 excerpt: format!("how to {query}"),
+                chunk: format!("how to {query}"),
             }])
         }))
     }
@@ -2398,6 +2403,14 @@ mod tests {
             "function highestVersion",
             // Space toggles the selected row's timeline (task 8.1).
             "function toggleFocusedRow",
+            // A search result unfolds its matching chunk in place, and the row
+            // cursor reaches the Search screen (spec: a search result unfolds
+            // its matching chunk; keyboard shortcuts drive the viewer).
+            "function searchEntry",
+            "function toggleChunk",
+            "function renderChunk",
+            "openChunk",
+            "function isListScreen",
         ] {
             assert!(js.contains(marker), "app.js carries `{marker}`");
         }
@@ -2418,6 +2431,8 @@ mod tests {
             ".row.group-row",
             ".timeline",
             ".timeline .tl-row",
+            ".chunk",
+            ".chunk .chunk-text",
         ] {
             assert!(css.contains(marker), "app.css carries `{marker}`");
         }
@@ -2523,6 +2538,13 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("deploy")
+        );
+        assert!(
+            json["results"][0]["chunk"]
+                .as_str()
+                .unwrap()
+                .contains("deploy"),
+            "the result carries the matching chunk: {body}"
         );
     }
 

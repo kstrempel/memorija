@@ -33,7 +33,8 @@ back up or edit by hand.
 - **Web viewer** — `memorija web` opens a local, read-only viewer with three
   screens: a live Changes feed grouped by file, a Files index with per-file
   metadata and descriptions, and a Reader that can show any recorded version.
-  A `▸` control on either list unfolds a file's version timeline. It renders
+  A `▸` control on either list unfolds a file's version timeline, and a search
+  result's `▸` unfolds the full matching text chunk. It renders
   markdown, including Mermaid diagrams, shows every time as a label relative to
   now that keeps ticking while the page is open, lets you copy the raw markdown
   of the shown file or version to the clipboard, and gives the browser tab a
@@ -163,8 +164,9 @@ A handful of keyboard shortcuts work on any screen, ignored while you are typing
 in a field: `/` focuses the path filter on the Changes and Files screens and
 `Escape` releases it; `1`/`2` switch between Changes and Files; `s` opens the
 settings dialog; the arrow keys move through the rows of a list and out of the
-path filter, Arrow Right opens the selected row, and Space unfolds or folds its
-version timeline; `c` on the Reader copies
+path filter, Arrow Right opens the selected row, and Space unfolds or folds the
+selected row's details — a file's version timeline or a search result's matching
+text; `c` on the Reader copies
 the shown version's markdown; and `?` opens a help overlay that lists every
 shortcut, as does the `?` control in the header. Arrow Left, or the Reader's
 back link, returns to the list the file was opened from — with its filter — and
@@ -211,7 +213,8 @@ link to where it was opened from.
   Reader at its latest version.
 - **Search** (`/search?q=`) finds memory files by meaning, not just by path:
   type a query and the most relevant files are listed, ranked, each with the
-  matching excerpt under its path and the line range. The query lives in the
+  matching excerpt under its path, the line range, and a `▸` control that
+  unfolds the full matching chunk in place. The query lives in the
   address, so a reload or bookmark keeps the results, and selecting a result
   opens the Reader (which returns here). The first search downloads the
   embedding model and builds the index (see [Search](#search)), so it shows a
@@ -236,6 +239,10 @@ first, each row the version, how long ago, cause, `+N -M`, the change's message,
 and the description when that version changed it, the latest marked current.
 Each row links to that version in the Reader. The timeline is derived from the
 change feed the page already holds, so unfolding fetches nothing extra.
+
+A search result's `▸` unfolds its matching chunk the same way: the line range
+and the full matching text, shown as plain text. The chunk travels with the
+search response, so unfolding it makes no request either.
 
 Old `/?path=<file>` bookmarks still resolve to the same Reader view. An
 unknown address shows a not-found screen with a way back.
@@ -312,7 +319,8 @@ the file to exist.
 memorija can find memory files by meaning, not just by name. `memorija search
 "<query>" [path]`, the MCP `search` command, and the viewer's search box all
 embed the query with a local `bge-small-en-v1.5` model and return the files
-whose content is closest, ranked, each with an excerpt.
+whose content is closest, ranked, each with an excerpt. The CLI and MCP
+surfaces show that excerpt; the viewer can also unfold the full matching chunk.
 
 - The model runs locally. Its weights are downloaded once (about 130 MB) into
   `~/.memorija/models` and reused; after that, search needs no network access.
@@ -386,6 +394,11 @@ version carrying it. The all-files index carries only each file's latest
 description; the per-version descriptions live on the change feed, and the
 viewer derives a file's version timeline from that feed, so unfolding makes no
 per-file request.
+
+A search result's full matching chunk travels the same way: `search::Hit`
+carries the chunk and derives the short `excerpt` from it, `/api/search`
+exposes both, and the viewer unfolds the chunk with the same disclosure pattern
+as a timeline, so no per-result request is made.
 
 The optional `message` field is per change and never inherited: the mutating
 commands require one and write it, `describe` writes none, and the change feed

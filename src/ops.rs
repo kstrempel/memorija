@@ -1277,6 +1277,7 @@ mod tests {
                 start_line: 1,
                 end_line: 2,
                 excerpt: format!("how to {query}"),
+                chunk: format!("how to {query}"),
             }])
         }));
         let mut search_args = args("search", "/memories");

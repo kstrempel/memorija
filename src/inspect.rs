@@ -1189,6 +1189,7 @@ mod tests {
                 start_line: 1,
                 end_line: 1,
                 excerpt: format!("how to {query}"),
+                chunk: format!("how to {query}"),
             }])
         }));
 
