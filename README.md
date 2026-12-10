@@ -259,7 +259,10 @@ link to where it was opened from.
   text — to the clipboard. A
   fenced ` ```mermaid ` block is drawn as a
   diagram in the appearance in effect, and redrawn when you change it; an
-  invalid diagram leaves its source visible with a note instead.
+  invalid diagram leaves its source visible with a note instead. A link to
+  another memory file opens that file in the Reader, relative to the linking
+  file (or the memory root for a leading `/`); a link that escapes the memory
+  root is shown as plain text.
 
 The `▸` disclosure on either list unfolds a file's version timeline: newest
 first, each row the version, how long ago, cause, `+N -M`, the change's message,

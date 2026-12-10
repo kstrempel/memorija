@@ -1907,10 +1907,15 @@ function readerAddress(path, version, from) {
   return "/file?" + params.toString();
 }
 
-function loadFile(path, version) {
+function loadFile(path, version, from) {
   var address = "/api/file?path=" + encodeURIComponent(path);
   if (version) {
     address += "&version=" + encodeURIComponent(version);
+  }
+  // The Reader's origin travels with the request so a document link the server
+  // rewrites carries it, keeping the back link's list (design D5).
+  if (from) {
+    address += "&from=" + encodeURIComponent(from);
   }
   return fetch(address)
     .then(function (response) {
@@ -2069,7 +2074,7 @@ function renderReader(target, params) {
   state.readerBody = slot;
   target.appendChild(slot);
 
-  loadFile(path, version).then(function (result) {
+  loadFile(path, version, from).then(function (result) {
     if (state.readerBody === slot) {
       renderReaderData(result);
     }

@@ -497,6 +497,9 @@ struct FileQuery {
     path: String,
     /// Optional recorded version; absent means the file's current content.
     version: Option<String>,
+    /// The Reader's origin (`files` or `changes`); a rewritten document link
+    /// carries it so the back link keeps its list (design D5).
+    from: Option<String>,
 }
 
 /// The Changes feed and the all-files index from one scan (design D1, D3, D4):
@@ -892,6 +895,13 @@ async fn api_file(
     }
     let rel = crate::ops::rel_key(&state.root, &target)
         .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+    // A rewritten document link carries the Reader's origin so its back link
+    // keeps the list it came from (design D5); anything unexpected is
+    // `changes`, the Reader's own default.
+    let from = match query.from.as_deref() {
+        Some("files") => "files",
+        _ => "changes",
+    };
     let store = crate::versions::store_dir(&state.root);
     let records = crate::versions::read(&store, &rel)
         .map_err(|message| api_error(StatusCode::INTERNAL_SERVER_ERROR, message))?;
@@ -913,7 +923,7 @@ async fn api_file(
                 latest_version,
                 true,
                 content.lines().count(),
-                markdown::render(&content),
+                markdown::render(&content, &state.root, &rel, from),
                 content,
                 records.last().and_then(|record| record.description.clone()),
             )
@@ -932,7 +942,7 @@ async fn api_file(
                 Some(record.seq),
                 Some(record.seq) == latest_version,
                 record.content.lines().count(),
-                markdown::render(&record.content),
+                markdown::render(&record.content, &state.root, &rel, from),
                 record.content,
                 description,
             )
@@ -1819,6 +1829,71 @@ mod tests {
             json["history"],
             serde_json::json!([]),
             "no version strip without records"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_file_rewrites_document_links_to_the_reader_address() {
+        let home = temp_dir("web-file-links");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        std::fs::write(root.join("MEMORY.md"), "root\n").unwrap();
+        std::fs::write(
+            root.join("projects/alpha.md"),
+            "See [beta](beta.md) and [up](../MEMORY.md).\n\n[bad](../../secrets.txt)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("projects/beta.md"), "beta\n").unwrap();
+        seed_store(
+            &root,
+            &[
+                (
+                    "projects/alpha.md",
+                    1,
+                    "Old [beta](beta.md)\n",
+                    "create",
+                    "2027-01-01T10:00:00Z",
+                ),
+                (
+                    "projects/alpha.md",
+                    2,
+                    "Newer [beta](beta.md)\n",
+                    "edit",
+                    "2027-01-02T10:00:00Z",
+                ),
+            ],
+        );
+        let port = spawn_app(root).await;
+
+        // The current content rewrites a relative link and a `../` link, and
+        // refuses a traversal link, carrying the Reader origin.
+        let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&from=files");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="/file?path=projects/beta.md&amp;from=files""#),
+            "the sibling link: {html}"
+        );
+        assert!(
+            html.contains(r#"href="/file?path=MEMORY.md&amp;from=files""#),
+            "the parent link: {html}"
+        );
+        assert!(
+            !html.contains("secrets.txt\""),
+            "the escape is not an anchor: {html}"
+        );
+
+        // A recorded version's links are rewritten too, with the origin default
+        // when the request names none.
+        let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&version=1");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["is_current"], false, "{json}");
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="/file?path=projects/beta.md&amp;from=changes""#),
+            "a past version's link: {html}"
         );
     }
 
