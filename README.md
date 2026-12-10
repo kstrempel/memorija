@@ -507,6 +507,11 @@ from its path), and tells a run to mark a stale note in place. It is
 provider-agnostic: a test rejects a small denylist of model, vendor, and harness
 names.
 
+Every text file is checked out with LF (`.gitattributes`): the binary embeds
+`src/dream.md` and the web viewer's HTML, CSS and JS with `include_str!`, so a
+CRLF checkout — git's `autocrlf` default on Windows — would change the text the
+server serves and the bytes the tests assert on.
+
 Specs and change history live under [`openspec/`](openspec/). See
 [AGENTS.md](AGENTS.md) for the OpenSpec workflow used in this repository.
 

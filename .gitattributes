@@ -1,0 +1,5 @@
+# Every text file is checked out with LF on every platform. The binary embeds
+# its assets — `src/dream.md` and the web viewer's HTML, CSS and JS — with
+# `include_str!`, so a CRLF checkout (git's autocrlf on Windows) would change
+# the text the server serves and the bytes the tests assert on.
+* text=auto eol=lf
