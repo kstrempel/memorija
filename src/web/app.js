@@ -1051,6 +1051,75 @@ document.addEventListener("keydown", function (event) {
   }
 });
 
+// ---------------------------------------------------------- relative time --
+
+// A stored `YYYY-MM-DDTHH:MM:SSZ` timestamp as a label relative to `now`: the
+// compact ladder `just now`, `Nm`, `Nh`, `Nd`, `Nw`, `Nmo`, `Ny`, ages floored
+// so a label never claims more time than has passed (design D1). A timestamp
+// ahead of the clock (clock skew, or a file touched with a future time) reads
+// as `just now` rather than a negative age (design D6).
+function relativeTime(iso, now) {
+  var at = Date.parse(iso);
+  if (isNaN(at)) {
+    return "just now";
+  }
+  var seconds = Math.floor(((now === undefined ? Date.now() : now) - at) / 1000);
+  if (seconds < 60) {
+    return "just now";
+  }
+  var minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return minutes + "m ago";
+  }
+  var hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return hours + "h ago";
+  }
+  var days = Math.floor(hours / 24);
+  if (days < 7) {
+    return days + "d ago";
+  }
+  if (days < 30) {
+    return Math.floor(days / 7) + "w ago";
+  }
+  if (days < 365) {
+    return Math.floor(days / 30) + "mo ago";
+  }
+  return Math.floor(days / 365) + "y ago";
+}
+
+// The exact recorded time for a label's tooltip, in the reader's local zone; a
+// value that does not parse falls back to the raw string so nothing disappears
+// (design D4).
+function timeTitle(iso) {
+  var at = new Date(iso);
+  if (isNaN(at.getTime())) {
+    return iso;
+  }
+  return at.toLocaleString();
+}
+
+// A time cell: its label reads relative to now, it carries the exact timestamp
+// for the ticker to recompute from, and its tooltip holds the exact time
+// (design D3, D4). Every timestamp the viewer shows is built through here.
+function timeNode(tag, className, iso) {
+  var node = element(tag, className, relativeTime(iso));
+  node.setAttribute("data-at", iso);
+  node.title = timeTitle(iso);
+  return node;
+}
+
+// Refresh every relative label in place as the clock advances, without
+// rebuilding rows, so scroll position, row focus and an unfolded timeline stay
+// put (design D3). One timer for the page's lifetime drives it (design D5).
+function refreshTimes() {
+  var now = Date.now();
+  var nodes = document.querySelectorAll("[data-at]");
+  for (var i = 0; i < nodes.length; i++) {
+    nodes[i].textContent = relativeTime(nodes[i].getAttribute("data-at"), now);
+  }
+}
+
 // ---------------------------------------------------------------- screens --
 
 // The Changes screen's timespan choices, matching the CLI's common presets
@@ -1219,6 +1288,22 @@ function groupChangesByPath(changes) {
   return Array.from(groups.values());
 }
 
+// A file's latest version: the record with the highest recorded version number,
+// never the group's first element. `recorded_at` has one-second resolution, so a
+// file's newest versions routinely share a second and feed order alone cannot
+// identify the latest (design D2; spec: `web-ui`, "A file's latest version is
+// its highest version number"). A group with no recorded version falls back to
+// its first element.
+function highestVersion(changes) {
+  var best = null;
+  changes.forEach(function (change) {
+    if (change.seq !== null && (best === null || change.seq > best.seq)) {
+      best = change;
+    }
+  });
+  return best || changes[0];
+}
+
 // One feed row: a file, not a change (spec: Main page shows the changes feed
 // newest first). The row shows the file's latest change — time, path with the
 // current description under it, and latest version — and links to that
@@ -1227,7 +1312,10 @@ function groupChangesByPath(changes) {
 function changeGroup(group) {
   var entry = element("div", "entry");
   var wrap = element("div", "row-wrap");
-  var latest = group[0];
+  // The row's badge, link and time all describe the file's latest version, which
+  // is its highest recorded version rather than the group's first element
+  // (design D2).
+  var latest = highestVersion(group);
   // A recorded file's timeline unfolds even when it has a single version; a
   // `new` entry (no record) has nothing to unfold (design D4).
   var canUnfold = latest.seq !== null;
@@ -1255,7 +1343,7 @@ function changeGroup(group) {
     "",
     "row group-row"
   );
-  row.appendChild(element("span", "when", latest.recorded_at.slice(11, 19)));
+  row.appendChild(timeNode("span", "when", latest.recorded_at));
   var file = element("span", "file");
   file.appendChild(element("span", "path", latest.path));
   if (latest.description) {
@@ -1288,7 +1376,10 @@ function changeGroup(group) {
 function renderTimeline(panel, changes, from) {
   panel.textContent = "";
   var tl = element("div", "tl");
-  var latest = changes.length > 0 ? changes[0].seq : null;
+  // The current marker follows the file's highest version, not the first row
+  // (design D2).
+  var newest = highestVersion(changes);
+  var latest = newest ? newest.seq : null;
   changes.forEach(function (change) {
     var row = link(readerAddress(change.path, change.seq, from), "", "tl-row");
     var version = element(
@@ -1300,18 +1391,20 @@ function renderTimeline(panel, changes, from) {
       version.className = "v current";
     }
     row.appendChild(version);
-    row.appendChild(
-      element(
-        "span",
-        "t",
-        change.recorded_at.slice(0, 10) + " " + change.recorded_at.slice(11, 16)
-      )
-    );
+    row.appendChild(timeNode("span", "t", change.recorded_at));
     row.appendChild(element("span", "c", change.cause));
     var size = element("span", "size");
     size.appendChild(element("span", "added", "+" + change.added));
     size.appendChild(element("span", "removed", "-" + change.removed));
     row.appendChild(size);
+    // The change's message, when its record carries one (spec: the message
+    // appears in the timeline). A version without one shows none.
+    var message = element("span", "m");
+    if (change.message) {
+      message.textContent = change.message;
+      message.title = change.message;
+    }
+    row.appendChild(message);
     var description = element("span", "d");
     if (change.description_changed && change.version_description) {
       description.textContent = change.version_description;
@@ -1567,13 +1660,7 @@ function fileEntry(file) {
   // record shows when it was created, from the filesystem.
   var stamp = file.last_changed || file.created;
   if (stamp) {
-    meta.appendChild(
-      element(
-        "span",
-        "stamp",
-        stamp.slice(0, 10) + " " + stamp.slice(11, 16)
-      )
-    );
+    meta.appendChild(timeNode("span", "stamp", stamp));
   }
   row.appendChild(meta);
   wrap.appendChild(row);
@@ -1844,9 +1931,11 @@ function renderReaderData(result) {
   renderDiagrams(body);
 }
 
-// The file bar: identity on the left, the version tabs on the right. HEAD is
-// the current content (no version in the address); every recorded version is
-// a real link, and the shown tab is filled and scrolled into view (design D6).
+// The file bar: the identity block (the `:: path` line and the shown version's
+// description, which wraps in full) above the version row, which has the bar's
+// whole width (design D1, D5). HEAD is the current content (no version in the
+// address); every recorded version is a real link, the shown one is filled, and
+// a long history keeps its ends and collapses the middle (design D2, D3, D6).
 function renderFileBar(slot, data) {
   var bar = element("div", "file-bar");
   var name = element("span", "name");
@@ -1854,8 +1943,8 @@ function renderFileBar(slot, data) {
   nameLine.appendChild(element("span", "sig", "::"));
   nameLine.appendChild(element("span", "path", data.path));
   name.appendChild(nameLine);
-  // The shown version's description sits under the path (spec: Reader shows
-  // the file's description).
+  // The shown version's description sits under the path, in full (spec: Reader
+  // shows the file's description).
   if (data.description) {
     name.appendChild(element("span", "desc", data.description));
   }
@@ -1863,55 +1952,148 @@ function renderFileBar(slot, data) {
 
   var versions = element("div", "versions");
   versions.setAttribute("aria-label", "Recorded versions");
-  var selected = null;
 
   if (data.history && data.history.length > 0) {
-    data.history.forEach(function (entry) {
-      var chip = link(
-        readerAddress(data.path, entry.seq, state.reader.from),
-        "v" + entry.seq,
-        "chip"
-      );
-      chip.title =
-        entry.recorded_at +
-        " · " +
-        entry.cause +
-        " (+" +
-        entry.added +
-        " -" +
-        entry.removed +
-        ")";
-      if (!data.is_current && entry.seq === data.version) {
-        chip.className = "chip selected";
-        chip.setAttribute("aria-current", "true");
-        selected = chip;
-      }
-      versions.appendChild(chip);
-    });
-    var head = link(
-      readerAddress(data.path, null, state.reader.from),
-      "HEAD",
-      "chip"
-    );
-    head.title = "Current content";
-    if (data.is_current) {
-      head.className = "chip selected";
-      head.setAttribute("aria-current", "true");
-      selected = head;
-    }
-    versions.appendChild(head);
+    appendVersionChips(versions, data);
   } else {
-    var badge = element("span", "chip head-badge", "HEAD");
-    versions.appendChild(badge);
+    versions.appendChild(element("span", "chip head-badge", "HEAD"));
   }
 
   bar.appendChild(versions);
   slot.appendChild(bar);
+}
 
-  if (selected) {
-    versions.scrollLeft =
-      selected.offsetLeft - versions.clientWidth / 2 + selected.clientWidth / 2;
+// The recorded versions the bar keeps as chips: the file's first two, its last
+// three, and the version on screen when it is a recorded one (design D2). The
+// rest collapse into the jump control, so a long history stays reachable
+// without sideways scrolling (spec: a long version history stays reachable).
+var VERSIONS_FIRST = 2;
+var VERSIONS_LAST = 3;
+
+function appendVersionChips(versions, data) {
+  var history = data.history;
+  var shown = data.is_current ? null : data.version;
+  var keep = {};
+  function keepSeq(seq) {
+    if (seq !== null && seq !== undefined) {
+      keep[seq] = true;
+    }
   }
+  history.slice(0, VERSIONS_FIRST).forEach(function (entry) {
+    keepSeq(entry.seq);
+  });
+  history.slice(-VERSIONS_LAST).forEach(function (entry) {
+    keepSeq(entry.seq);
+  });
+  keepSeq(shown);
+
+  // A control that hides a single chip is worse than the chip; collapse only
+  // when at least two versions would go behind it (design D2).
+  var collapsed = history.filter(function (entry) {
+    return !keep[entry.seq];
+  });
+  var elide = collapsed.length >= 2;
+  var controlAdded = false;
+
+  history.forEach(function (entry) {
+    if (elide && !keep[entry.seq]) {
+      if (!controlAdded) {
+        versions.appendChild(jumpControl(data));
+        controlAdded = true;
+      }
+      return;
+    }
+    versions.appendChild(versionChip(data, entry));
+  });
+
+  var head = link(
+    readerAddress(data.path, null, state.reader.from),
+    "HEAD",
+    "chip"
+  );
+  head.title = "Current content";
+  if (data.is_current) {
+    head.className = "chip selected";
+    head.setAttribute("aria-current", "true");
+  }
+  versions.appendChild(head);
+}
+
+// One recorded version as a chip, marked when it is the version on screen.
+function versionChip(data, entry) {
+  var chip = link(
+    readerAddress(data.path, entry.seq, state.reader.from),
+    "v" + entry.seq,
+    "chip"
+  );
+  chip.title = versionTitle(entry);
+  if (!data.is_current && entry.seq === data.version) {
+    chip.className = "chip selected";
+    chip.setAttribute("aria-current", "true");
+  }
+  return chip;
+}
+
+// The tooltip for a version chip or timeline link: the change's message first
+// when it has one, then its time, cause and size.
+function versionTitle(entry) {
+  var base =
+    entry.recorded_at +
+    " · " +
+    entry.cause +
+    " (+" +
+    entry.added +
+    " -" +
+    entry.removed +
+    ")";
+  return entry.message ? entry.message + " — " + base : base;
+}
+
+// The collapse control (design D3, D4): a native disclosure whose summary reads
+// the file's version count and whose panel lists every recorded version plus
+// HEAD as the Reader's own links, so a collapsed version stays bookmarkable and
+// middle-clickable. The panel is bounded and scrolls on its own, so a long
+// history never grows the bar.
+function jumpControl(data) {
+  var details = document.createElement("details");
+  details.className = "versions-jump";
+  var summary = document.createElement("summary");
+  summary.className = "chip";
+  summary.textContent =
+    data.history.length +
+    (data.history.length === 1 ? " version" : " versions");
+  summary.title = "All recorded versions";
+  details.appendChild(summary);
+
+  var panel = element("div", "versions-panel");
+  data.history.forEach(function (entry) {
+    panel.appendChild(versionLink(data, entry.seq));
+  });
+  panel.appendChild(versionLink(data, null));
+  details.appendChild(panel);
+  return details;
+}
+
+// A panel entry: the same address a chip uses, so a version in the collapsed
+// middle stays a real link. `seq` null is HEAD, the current content.
+function versionLink(data, seq) {
+  var entry = null;
+  if (seq !== null) {
+    entry = data.history.filter(function (candidate) {
+      return candidate.seq === seq;
+    })[0];
+  }
+  var item = link(
+    readerAddress(data.path, seq, state.reader.from),
+    seq === null ? "HEAD" : "v" + seq,
+    "version-link"
+  );
+  item.title = entry ? versionTitle(entry) : "Current content";
+  if (seq === null ? data.is_current : !data.is_current && seq === data.version) {
+    item.className = "version-link selected";
+    item.setAttribute("aria-current", "true");
+  }
+  return item;
 }
 
 function renderNotFound(target) {
@@ -2067,6 +2249,11 @@ function markShownVersion(slot, data) {
   target.classList.add("selected");
   target.setAttribute("aria-current", "true");
 }
+
+// One timer for the page's lifetime keeps every relative label current, so a
+// row the reader is watching ages on its own without a change or a reload
+// (design D3, D5).
+setInterval(refreshTimes, 30000);
 
 translateLegacyAddress();
 render();

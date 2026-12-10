@@ -1,9 +1,11 @@
 //! The version record store (spec: `memory-versions`).
 //!
 //! Every mutation of a memory file appends one immutable record
-//! `{ path, seq, content, cause, recorded_at, description? }`, keyed per path
-//! with a 1-based sequence number. `description` is the file's description in
-//! effect at that version, absent for a file that has none. Records are plain
+//! `{ path, seq, content, cause, recorded_at, description?, message? }`, keyed
+//! per path with a 1-based sequence number. `description` is the file's
+//! description in effect at that version, absent for a file that has none;
+//! `message` is what that change did, absent for a record written before
+//! messages existed and never inherited from the previous version. Records are plain
 //! data — each stored record maps
 //! 1:1 to a future database row — and live in a store directory beside the
 //! memory root (`~/.memorija/versions`), never inside the visible memory tree.
@@ -36,6 +38,11 @@ pub struct Record {
     /// a record for a file that has no description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// What this change did, a single line, when the command supplied one.
+    /// Absent in records written before messages existed. A message is
+    /// per-change: it is never inherited from the previous version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// The version store directory for a memory root: a `versions` directory
@@ -50,13 +57,15 @@ pub fn store_dir(root: &Path) -> PathBuf {
 
 /// Append one record for `rel_path` with the next per-path sequence number.
 /// `description` is the description in effect for this version, or `None` for
-/// a file that has none.
+/// a file that has none; `message` is what the change did, or `None` for a
+/// command that supplies none (`describe`).
 pub fn append(
     store: &Path,
     rel_path: &str,
     content: &str,
     cause: &str,
     description: Option<&str>,
+    message: Option<&str>,
 ) -> Result<Record, String> {
     let file = record_file(store, rel_path)?;
     let seq = latest_seq(&file)? + 1;
@@ -67,6 +76,7 @@ pub fn append(
         cause: cause.to_string(),
         recorded_at: now_utc(),
         description: description.map(str::to_string),
+        message: message.map(str::to_string),
     };
     std::fs::create_dir_all(store).map_err(|e| {
         format!(
@@ -291,6 +301,19 @@ mod tests {
         temp_dir(label)
     }
 
+    /// `append` for tests that do not care about a message — the common case,
+    /// matching records written before messages existed. Message-specific tests
+    /// call `super::append` directly.
+    fn append(
+        store: &Path,
+        rel_path: &str,
+        content: &str,
+        cause: &str,
+        description: Option<&str>,
+    ) -> Result<Record, String> {
+        super::append(store, rel_path, content, cause, description, None)
+    }
+
     #[test]
     fn store_sits_beside_the_memory_root() {
         assert_eq!(
@@ -336,6 +359,78 @@ mod tests {
         let records = read(&store, "notes.txt").unwrap();
         assert_eq!(records[0].description.as_deref(), Some("What this file is"));
         assert_eq!(records[1].description, None);
+    }
+
+    #[test]
+    fn message_round_trips_and_defaults_to_absent() {
+        let store = setup("versions-message");
+        let with = super::append(
+            &store,
+            "notes.txt",
+            "one\n",
+            "create",
+            None,
+            Some("first change"),
+        )
+        .unwrap();
+        assert_eq!(with.message.as_deref(), Some("first change"));
+        let without =
+            super::append(&store, "notes.txt", "two\n", "str_replace", None, None).unwrap();
+        assert_eq!(without.message, None, "an omitted message is absent");
+
+        let records = read(&store, "notes.txt").unwrap();
+        assert_eq!(records[0].message.as_deref(), Some("first change"));
+        assert_eq!(records[1].message, None);
+    }
+
+    #[test]
+    fn a_message_is_not_inherited_from_the_previous_version() {
+        let store = setup("versions-message-not-inherited");
+        super::append(
+            &store,
+            "notes.txt",
+            "one\n",
+            "create",
+            None,
+            Some("created"),
+        )
+        .unwrap();
+        super::append(
+            &store,
+            "notes.txt",
+            "two\n",
+            "str_replace",
+            None,
+            Some("edited"),
+        )
+        .unwrap();
+
+        let records = read(&store, "notes.txt").unwrap();
+        assert_eq!(records[0].message.as_deref(), Some("created"));
+        assert_eq!(
+            records[1].message.as_deref(),
+            Some("edited"),
+            "the edit's message stands alone, not inherited"
+        );
+    }
+
+    #[test]
+    fn a_record_written_before_messages_reads_as_no_message() {
+        let store = setup("versions-legacy-no-message");
+        std::fs::write(
+            store.join(format!("{}.jsonl", encode_key("old.txt"))),
+            concat!(
+                r#"{"path":"old.txt","seq":1,"content":"one\n","cause":"create","recorded_at":"2027-01-01T10:00:00Z","description":"what it is"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let records = read(&store, "old.txt").unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].message, None, "the field defaults to absent");
+        assert_eq!(records[0].content, "one\n");
+        assert_eq!(records[0].description.as_deref(), Some("what it is"));
     }
 
     #[test]

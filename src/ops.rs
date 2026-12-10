@@ -56,6 +56,31 @@ fn require<'a>(
     })
 }
 
+/// A `message` required by a mutating command: present, non-empty, and a single
+/// line. A message is a per-change note of what the change did (spec:
+/// memory-tool — A message records what a change did).
+fn require_message(value: &Option<String>, command: Command) -> Result<&str, String> {
+    let Some(message) = value.as_deref() else {
+        return Err(format!(
+            "Error: `message` is required for the `{}` command",
+            command.as_str()
+        ));
+    };
+    if message.trim().is_empty() {
+        return Err(format!(
+            "Error: `message` is required for the `{}` command and must not be empty",
+            command.as_str()
+        ));
+    }
+    if message.contains('\n') || message.contains('\r') {
+        return Err(format!(
+            "Error: `message` for the `{}` command must be a single line",
+            command.as_str()
+        ));
+    }
+    Ok(message)
+}
+
 fn view(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String> {
     let target = paths::resolve(root, &args.path)?;
 
@@ -220,6 +245,7 @@ pub(crate) fn walk(
 
 fn create(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String> {
     let file_text = require(&args.file_text, "file_text", Command::Create)?;
+    let message = require_message(&args.message, Command::Create)?;
     let target = paths::resolve(root, &args.path)?;
     if target.is_root {
         return Err(format!(
@@ -241,12 +267,14 @@ fn create(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
         file_text,
         Command::Create.as_str(),
         description.as_deref(),
+        Some(message),
     )?;
     Ok(format!("File created successfully at: {}", args.path))
 }
 
 fn str_replace(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String> {
     let old_str = require(&args.old_str, "old_str", Command::StrReplace)?;
+    let message = require_message(&args.message, Command::StrReplace)?;
     let target = paths::resolve(root, &args.path)?;
     let content = read_target_file(root, &args.path, &target)?;
 
@@ -275,6 +303,7 @@ fn str_replace(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, S
         &updated,
         Command::StrReplace.as_str(),
         description.as_deref(),
+        Some(message),
     )?;
     Ok("The memory file has been edited.".to_string())
 }
@@ -284,6 +313,7 @@ fn insert(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
         .insert_line
         .ok_or_else(|| "Error: `insert_line` is required for the `insert` command".to_string())?;
     let insert_text = require(&args.insert_text, "insert_text", Command::Insert)?;
+    let message = require_message(&args.message, Command::Insert)?;
     let target = paths::resolve(root, &args.path)?;
     let content = read_target_file(root, &args.path, &target)?;
 
@@ -321,6 +351,7 @@ fn insert(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, String
         &updated,
         Command::Insert.as_str(),
         description.as_deref(),
+        Some(message),
     )?;
     Ok(format!("The file {} has been edited.", args.path))
 }
@@ -406,6 +437,9 @@ fn history(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
             "v{}\t{}\t{}\t{}\n",
             record.seq, record.recorded_at, record.cause, summary
         ));
+        if let Some(message) = &record.message {
+            out.push_str(&format!("    message: {message}\n"));
+        }
         if let Some(description) = &record.description {
             out.push_str(&format!("    description: {description}\n"));
         }
@@ -420,6 +454,7 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
     let version = args
         .version
         .ok_or_else(|| "Error: `version` is required for the `restore` command".to_string())?;
+    let message = require_message(&args.message, Command::Restore)?;
     let target = paths::resolve(root, &args.path)?;
     if target.is_root {
         return Err(format!(
@@ -441,6 +476,7 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
         &record.content,
         "restore",
         record.description.as_deref(),
+        Some(message),
     )?;
     Ok(format!("Restored {} to version {}", args.path, version))
 }
@@ -474,6 +510,7 @@ fn describe(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Stri
         &content,
         Command::Describe.as_str(),
         Some(description),
+        None,
     )?;
     Ok(format!("Description set for {}.", args.path))
 }
@@ -497,7 +534,7 @@ pub(crate) fn rel_key(root: &Path, target: &paths::Target) -> Result<String, Str
 }
 
 /// Append a version record for a successful content change, carrying the
-/// description in effect.
+/// description in effect and, for a mutating command, the change's message.
 fn record_change(
     store: &Path,
     root: &Path,
@@ -505,9 +542,10 @@ fn record_change(
     content: &str,
     cause: &str,
     description: Option<&str>,
+    message: Option<&str>,
 ) -> Result<(), String> {
     let rel = rel_key(root, target)?;
-    versions::append(store, &rel, content, cause, description).map(|_| ())
+    versions::append(store, &rel, content, cause, description, message).map(|_| ())
 }
 
 /// The description a mutation records: the argument when given, else the
@@ -631,6 +669,9 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    /// A tool call with the given command and path. A mutating command gets a
+    /// default `message`, since it requires one; the tests about the message
+    /// requirement clear it explicitly.
     fn args(command: &str, path: &str) -> MemoryArgs {
         MemoryArgs {
             command: serde_json::from_value::<CommandArg>(serde_json::Value::String(
@@ -647,6 +688,10 @@ mod tests {
             view_range: None,
             version: None,
             description: None,
+            message: match command {
+                "create" | "str_replace" | "insert" | "restore" => Some("test change".to_string()),
+                _ => None,
+            },
         }
     }
 
@@ -1753,5 +1798,175 @@ mod tests {
 
         let out = run(&root, &args("view", "/memories")).unwrap();
         assert!(out.contains("notes.txt\tWhat notes.txt is"), "{out}");
+    }
+
+    // --- messages ---
+
+    #[test]
+    fn create_without_message_names_field() {
+        let root = setup("msg-create-missing");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.message = None;
+        let err = run(&root, &create_args).unwrap_err();
+        assert!(err.contains("message") && err.contains("create"), "{err}");
+        assert!(!root.join("notes.txt").exists(), "nothing is written");
+    }
+
+    #[test]
+    fn str_replace_without_message_names_field() {
+        let root = setup("msg-replace-missing");
+        with_file(&root, "notes.txt", "blue\n");
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("blue".to_string());
+        replace_args.new_str = Some("green".to_string());
+        replace_args.message = None;
+        let err = run(&root, &replace_args).unwrap_err();
+        assert!(
+            err.contains("message") && err.contains("str_replace"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "blue\n",
+            "the file is unchanged"
+        );
+    }
+
+    #[test]
+    fn insert_without_message_names_field() {
+        let root = setup("msg-insert-missing");
+        with_file(&root, "notes.txt", "one\n");
+        let mut insert_args = args("insert", "/memories/notes.txt");
+        insert_args.insert_line = Some(0);
+        insert_args.insert_text = Some("top\n".to_string());
+        insert_args.message = None;
+        let err = run(&root, &insert_args).unwrap_err();
+        assert!(err.contains("message") && err.contains("insert"), "{err}");
+    }
+
+    #[test]
+    fn restore_without_message_names_field() {
+        let root = setup("msg-restore-missing");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut restore_args = args("restore", "/memories/notes.txt");
+        restore_args.version = Some(1);
+        restore_args.message = None;
+        let err = run(&root, &restore_args).unwrap_err();
+        assert!(err.contains("message") && err.contains("restore"), "{err}");
+    }
+
+    #[test]
+    fn empty_or_multiline_message_is_rejected() {
+        let root = setup("msg-shape");
+        let mut empty = args("create", "/memories/notes.txt");
+        empty.file_text = Some("one\n".to_string());
+        empty.message = Some("   ".to_string());
+        let err = run(&root, &empty).unwrap_err();
+        assert!(err.contains("message"), "{err}");
+
+        let mut multiline = args("create", "/memories/notes.txt");
+        multiline.file_text = Some("one\n".to_string());
+        multiline.message = Some("first\nsecond".to_string());
+        let err = run(&root, &multiline).unwrap_err();
+        assert!(
+            err.contains("message") && err.contains("single line"),
+            "{err}"
+        );
+        assert!(!root.join("notes.txt").exists(), "nothing is written");
+    }
+
+    #[test]
+    fn create_records_the_message() {
+        let root = setup("msg-create-record");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.message = Some("wrote the first line".to_string());
+        run(&root, &create_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[0].message.as_deref(), Some("wrote the first line"));
+    }
+
+    #[test]
+    fn a_message_is_not_inherited_across_edits() {
+        let root = setup("msg-not-inherited");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.message = Some("created".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        replace_args.message = Some("edited".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[0].message.as_deref(), Some("created"));
+        assert_eq!(
+            records[1].message.as_deref(),
+            Some("edited"),
+            "each record keeps its own message"
+        );
+    }
+
+    #[test]
+    fn describe_records_no_message() {
+        let root = setup("msg-describe");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("body\n".to_string());
+        run(&root, &create_args).unwrap();
+
+        let mut describe_args = args("describe", "/memories/notes.txt");
+        describe_args.description = Some("what it is".to_string());
+        run(&root, &describe_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[1].cause, "describe");
+        assert_eq!(records[1].description.as_deref(), Some("what it is"));
+        assert_eq!(records[1].message, None, "describe records no message");
+    }
+
+    #[test]
+    fn restore_records_its_message() {
+        let root = setup("msg-restore-record");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("v1\n".to_string());
+        run(&root, &create_args).unwrap();
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("v1".to_string());
+        replace_args.new_str = Some("v2".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let mut restore_args = args("restore", "/memories/notes.txt");
+        restore_args.version = Some(1);
+        restore_args.message = Some("reverted a bad edit".to_string());
+        run(&root, &restore_args).unwrap();
+
+        let records = records_for(&root, "notes.txt");
+        assert_eq!(records[2].cause, "restore");
+        assert_eq!(records[2].message.as_deref(), Some("reverted a bad edit"));
+    }
+
+    #[test]
+    fn history_shows_each_change_message() {
+        let root = setup("msg-history");
+        let mut create_args = args("create", "/memories/notes.txt");
+        create_args.file_text = Some("one\n".to_string());
+        create_args.message = Some("created the file".to_string());
+        run(&root, &create_args).unwrap();
+        let mut replace_args = args("str_replace", "/memories/notes.txt");
+        replace_args.old_str = Some("one".to_string());
+        replace_args.new_str = Some("two".to_string());
+        replace_args.message = Some("changed the value".to_string());
+        run(&root, &replace_args).unwrap();
+
+        let out = run(&root, &args("history", "/memories/notes.txt")).unwrap();
+        assert!(out.contains("message: created the file"), "{out}");
+        assert!(out.contains("message: changed the value"), "{out}");
     }
 }

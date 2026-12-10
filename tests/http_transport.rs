@@ -26,6 +26,7 @@ const EXPECTED_SCHEMA: &str = r#"{
     "file_text": {"type": ["string", "null"]},
     "insert_line": {"format": "int64", "type": ["integer", "null"]},
     "insert_text": {"type": ["string", "null"]},
+    "message": {"description": "A short note of what this change did, recorded with the version the command writes; required by `create`, `str_replace`, `insert`, and `restore`.", "type": ["string", "null"]},
     "new_path": {"type": ["string", "null"]},
     "new_str": {"type": ["string", "null"]},
     "old_str": {"type": ["string", "null"]},

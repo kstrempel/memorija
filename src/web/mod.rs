@@ -40,17 +40,26 @@ const APP_JS: &str = include_str!("app.js");
 const PREFS_JS: &str = include_str!("prefs.js");
 const MERMAID_JS: &str = include_str!("vendor/mermaid.min.js");
 
-/// The viewer's Content-Security-Policy (design D2 of the web viewer and D2 of
-/// `add-mermaid-diagram-rendering`): assets and connections from this origin
-/// only, and no inline script or event handlers.
+/// The tab icon (design D1, D3): an SVG for the browsers that render SVG
+/// favicons, and a 32×32 PNG for those that do not (Safari before 26). The SVG
+/// is the source of truth; `favicon.png` is regenerated from it.
+const FAVICON_SVG: &str = include_str!("favicon.svg");
+const FAVICON_PNG: &[u8] = include_bytes!("favicon.png");
+
+/// The viewer's Content-Security-Policy (design D2 of the web viewer, D2 of
+/// `add-mermaid-diagram-rendering`, and D2 of `add-web-favicon`): assets and
+/// connections from this origin only, and no inline script or event handlers.
 ///
-/// The one exception is `style-src`'s `'unsafe-inline'`: Mermaid writes a
-/// `<style>` element and style attributes into the SVG it draws, and the
-/// policy would otherwise blank the diagram (spec: `web-ui`, "Diagram content
-/// cannot run code or reach the network", which keeps script inline-free). Do
-/// not remove it without taking the diagrams with it, and do not widen
-/// `script-src` to compensate for anything.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+/// Two relaxations are documented. `style-src` allows `'unsafe-inline'`: Mermaid
+/// writes a `<style>` element and style attributes into the SVG it draws, and
+/// the policy would otherwise blank the diagram (spec: `web-ui`, "Diagram
+/// content cannot run code or reach the network", which keeps script
+/// inline-free). `img-src` allows this origin: a browser governs its favicon
+/// fetch with `img-src`, so without it the declared tab icon is blocked (spec:
+/// `web-ui`, "The tab icon keeps the script policy strict"). Both are
+/// same-origin only — no `data:` and no third party — and neither is a reason
+/// to widen `script-src`; do not.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 /// State shared by all handlers: the memory root the viewer reads from and
 /// the latest feed + index snapshot pushed by the poller (design D4).
@@ -76,6 +85,9 @@ pub fn app(root: PathBuf) -> Router {
         .route("/app.js", get(app_js))
         .route("/prefs.js", get(prefs_js))
         .route("/mermaid.js", get(mermaid_js))
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/favicon.png", get(favicon_png))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/api/changes", get(api_changes))
         .route("/api/files", get(api_files))
         .route("/api/file", get(api_file))
@@ -303,9 +315,36 @@ async fn mermaid_js() -> axum::response::Response {
     asset_response(MERMAID_JS, "text/javascript; charset=utf-8")
 }
 
-/// An embedded asset with its content type, and `no-cache` so a rebuilt
+/// `GET /favicon.svg`: the tab icon (design D1, D3), served from this origin so
+/// `img-src 'self'` covers it and the tab is recognizable.
+async fn favicon_svg() -> axum::response::Response {
+    asset_response(FAVICON_SVG, "image/svg+xml")
+}
+
+/// `GET /favicon.png`: the raster tab icon for a browser that does not render an
+/// SVG favicon (design D3), served from this origin.
+async fn favicon_png() -> axum::response::Response {
+    asset_response_bytes(FAVICON_PNG, "image/png")
+}
+
+/// `GET /favicon.ico`: the browser's default icon probe (design D5) — the same
+/// PNG bytes, not the shell this path used to fall through to.
+async fn favicon_ico() -> axum::response::Response {
+    asset_response_bytes(FAVICON_PNG, "image/png")
+}
+
+/// An embedded text asset with its content type, and `no-cache` so a rebuilt
 /// binary never serves a stale asset from the browser cache (design D2).
 fn asset_response(body: &'static str, content_type: &'static str) -> axum::response::Response {
+    asset_response_bytes(body.as_bytes(), content_type)
+}
+
+/// An embedded binary asset with its content type, and `no-cache` so a rebuilt
+/// binary never serves a stale asset from the browser cache (design D2, D6).
+fn asset_response_bytes(
+    body: &'static [u8],
+    content_type: &'static str,
+) -> axum::response::Response {
     let mut response = axum::response::Response::new(axum::body::Body::from(body));
     let headers = response.headers_mut();
     headers.insert(
@@ -369,6 +408,9 @@ struct FeedEntry {
     /// Whether this version changed the file's description (design D2), so a
     /// timeline row shows the description only where it moved.
     description_changed: bool,
+    /// What this change did, when its record carries a message (design D2),
+    /// shown on the unfolded timeline's row and in its tooltip.
+    message: Option<String>,
 }
 
 /// One memory file in the all-files index (design D4): its path, line count,
@@ -422,12 +464,15 @@ struct FileQuery {
 /// memory file the store has no record of, and every memory file with its
 /// metadata. The root is walked once, so both surfaces agree.
 ///
-/// The newest change per path comes from the same newest-first scan the feed
-/// uses; the smallest sequence is the file's first recorded version. Line
-/// counts and created dates read each file once; symlinks are never followed,
-/// so no content or metadata beyond the root is read.
+/// The latest version per path is its **highest** recorded sequence, and its
+/// first version its smallest, each reduced over the scan rather than read from
+/// the scan's order (design D2): `recorded_at` has one-second resolution, so a
+/// file's newest versions can share a second and the scan's first record is not
+/// reliably its latest. Line counts and created dates read each file once;
+/// symlinks are never followed, so no content or metadata beyond the root is
+/// read.
 fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, Vec<FileEntry>) {
-    // The scan is newest first, so the first record per path is the latest.
+    // The largest sequence per path is the file's latest version.
     let mut latest: std::collections::HashMap<&str, (u64, &str)> = std::collections::HashMap::new();
     // The smallest sequence per path is the file's first recorded version.
     let mut earliest: std::collections::HashMap<&str, (u64, &str)> =
@@ -438,6 +483,11 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     for change in changes {
         latest
             .entry(change.path.as_str())
+            .and_modify(|entry| {
+                if change.seq > entry.0 {
+                    *entry = (change.seq, change.recorded_at.as_str());
+                }
+            })
             .or_insert((change.seq, change.recorded_at.as_str()));
         earliest
             .entry(change.path.as_str())
@@ -468,6 +518,7 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
             // unfolded timeline (design D2).
             version_description: change.description.clone(),
             description_changed: change.description_changed,
+            message: change.message.clone(),
         })
         .collect();
 
@@ -509,6 +560,8 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
                 description: None,
                 version_description: None,
                 description_changed: false,
+                // A `new` entry has no recorded change, so no message.
+                message: None,
             });
         }
         files.push(FileEntry {
@@ -524,13 +577,17 @@ fn snapshot(root: &Path, changes: &[inspect::ChangeRecord]) -> (Vec<FeedEntry>, 
     (feed, files)
 }
 
-/// Order the feed newest first, ties stable on path then sequence (design D3).
+/// Order the feed newest first: by `recorded_at` descending, ties on path, and
+/// within one timestamp the **highest version first** (design D1). `recorded_at`
+/// has one-second resolution, so a file's newest versions routinely share a
+/// second; ordering that second by descending `seq` is what makes "newest first"
+/// true there and what lets a consumer read a path's first record as its latest.
 fn sort_feed(feed: &mut [FeedEntry]) {
     feed.sort_by(|a, b| {
         b.recorded_at
             .cmp(&a.recorded_at)
             .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.seq.cmp(&b.seq))
+            .then_with(|| b.seq.cmp(&a.seq))
     });
 }
 
@@ -841,6 +898,44 @@ mod tests {
         })
     }
 
+    /// One header's value from a response's header block, case-insensitively.
+    fn header_in(head: &str, name: &str) -> Option<String> {
+        head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_string())
+        })
+    }
+
+    /// A blocking HTTP GET returning the status, the header block as text, and
+    /// the raw body bytes, so a binary asset survives the round trip.
+    fn http_get_bytes(port: u16, path: &str) -> (u16, String, Vec<u8>) {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("headers and body");
+        let head = String::from_utf8(raw[..split].to_vec()).expect("a text header block");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .expect("a status line")
+            .parse()
+            .expect("a numeric status");
+        (status, head, raw[split + 4..].to_vec())
+    }
+
     /// A blocking HTTP GET returning the status and body.
     fn http_get(port: u16, path: &str) -> (u16, String) {
         let (status, _, body) = split_response(&raw_get(port, path));
@@ -888,6 +983,23 @@ mod tests {
                 body.contains("/app.css") && body.contains("/app.js") && body.contains("/prefs.js"),
                 "{path} references the split assets: {body}"
             );
+            // The shell declares the tab icon from this origin (spec: `web-ui`,
+            // "Viewer declares a tab icon"): an SVG with a raster fallback, and
+            // no third-party host.
+            assert!(
+                body.contains(
+                    r#"<link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">"#
+                ) && body.contains(
+                    r#"<link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">"#
+                ),
+                "{path} declares the tab icon: {body}"
+            );
+            for icon in body.lines().filter(|line| line.contains(r#"rel="icon""#)) {
+                assert!(
+                    icon.contains(r#"href="/"#) && !icon.contains("://"),
+                    "{path} points the icon at its own origin: {icon}"
+                );
+            }
             // The header navigation offers the two navigable screens only: the
             // Reader is a detail view reached from a row, not a tab (design D1).
             assert!(
@@ -996,12 +1108,14 @@ mod tests {
                 "{path} keeps the width control inside the dialog: {body}"
             );
             let csp = header_value(&raw, "content-security-policy").expect("a CSP header");
-            // One documented relaxation, for styles only, because Mermaid
-            // writes its SVG's styling inline (design D2); script stays
+            // Two documented relaxations: styles, because Mermaid writes its
+            // SVG's styling inline, and images from this origin, because a
+            // browser governs its favicon fetch with `img-src` (design D2 of
+            // the web viewer and of `add-web-favicon`). Script stays
             // same-origin and inline-free on every screen.
             assert_eq!(
                 csp,
-                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'",
                 "{path} carries the tightened policy"
             );
             let directives: std::collections::HashMap<&str, &str> = csp
@@ -1012,6 +1126,11 @@ mod tests {
                 directives.get("script-src"),
                 Some(&"'self'"),
                 "{path} allows script only from this origin: {csp}"
+            );
+            assert_eq!(
+                directives.get("img-src"),
+                Some(&"'self'"),
+                "{path} allows images only from this origin: {csp}"
             );
             assert_eq!(
                 directives.get("connect-src"),
@@ -1097,6 +1216,37 @@ mod tests {
             assert!(css.contains(marker), "app.css carries `{marker}`: {css}");
         }
 
+        // The file bar stacks, the description wraps, and the version row wraps
+        // with a bounded panel instead of scrolling sideways (spec: `web-ui`,
+        // "A long version history stays reachable" / "Reader shows the file's
+        // description"; design D1, D4, D5, D6).
+        let versions_rule = css
+            .split(".versions {")
+            .nth(1)
+            .expect("the version row rule")
+            .split('}')
+            .next()
+            .expect("the version row body");
+        assert!(
+            versions_rule.contains("flex-wrap: wrap") && !versions_rule.contains("overflow-x"),
+            "the version row wraps instead of scrolling sideways: {versions_rule}"
+        );
+        let desc_rule = css
+            .split(".file-bar .name .desc {")
+            .nth(1)
+            .expect("the description rule")
+            .split('}')
+            .next()
+            .expect("the description body");
+        assert!(
+            !desc_rule.contains("text-overflow") && !desc_rule.contains("white-space: nowrap"),
+            "the description wraps in full: {desc_rule}"
+        );
+        assert!(
+            css.contains(".versions-panel") && css.contains(".versions-jump"),
+            "app.css carries the collapse control's panel: {css}"
+        );
+
         // The client carries the plain Files copy rather than the old
         // implementation wording (spec: `web-ui`, "Files screen introduces the
         // index in plain language").
@@ -1120,6 +1270,131 @@ mod tests {
         ] {
             assert!(script.contains(marker), "app.js carries `{marker}`");
         }
+        // The Reader's version navigation keeps the ends and collapses the
+        // middle (spec: `web-ui`, "A long version history stays reachable"): the
+        // elision, the disclosure control and its panel links, and no strip
+        // auto-scroll any more (design D2, D3, D6).
+        for marker in [
+            "appendVersionChips",
+            "jumpControl",
+            "versions-jump",
+            "versions-panel",
+            "version-link",
+        ] {
+            assert!(script.contains(marker), "app.js carries `{marker}`");
+        }
+        assert!(
+            !script.contains("versions.scrollLeft"),
+            "the version strip no longer scrolls itself"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tab_icons_are_served_from_the_viewers_origin() {
+        let root = root::root_in(&temp_dir("web-favicon"));
+        let port = spawn_app(root).await;
+
+        // The SVG icon: an image type from this origin, and never the shell
+        // (spec: `web-ui`, "Viewer declares a tab icon").
+        let (status, head, body) = http_get_bytes(port, "/favicon.svg");
+        assert_eq!(status, 200, "{head}");
+        assert!(
+            header_in(&head, "content-type")
+                .expect("a content type")
+                .starts_with("image/svg+xml"),
+            "{head}"
+        );
+        assert_eq!(
+            header_in(&head, "cache-control").as_deref(),
+            Some("no-cache"),
+            "{head}"
+        );
+        let svg = String::from_utf8(body).expect("the SVG icon is text");
+        assert!(
+            svg.contains("<svg") && svg.contains("#0b62d6") && svg.contains("M4 17"),
+            "the icon carries the accent square and the `~/` mark: {svg}"
+        );
+        assert!(
+            !svg.contains("<!DOCTYPE html"),
+            "the icon is not the HTML shell"
+        );
+
+        // The raster fallback and the browser's default probe are the same PNG
+        // bytes (design D3, D5), never the shell.
+        let (status, head, png) = http_get_bytes(port, "/favicon.png");
+        assert_eq!(status, 200, "{head}");
+        assert!(
+            header_in(&head, "content-type")
+                .expect("a content type")
+                .starts_with("image/png"),
+            "{head}"
+        );
+        assert_eq!(
+            header_in(&head, "cache-control").as_deref(),
+            Some("no-cache"),
+            "{head}"
+        );
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "the PNG signature");
+
+        let (status, head, ico) = http_get_bytes(port, "/favicon.ico");
+        assert_eq!(status, 200, "{head}");
+        assert!(
+            header_in(&head, "content-type")
+                .expect("a content type")
+                .starts_with("image/png"),
+            "{head}"
+        );
+        assert_eq!(ico, png, "the default probe serves the same icon bytes");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shared_second_reports_the_files_highest_version() {
+        // `recorded_at` has one-second resolution, so a file's newest versions
+        // routinely share a second (spec: `web-ui`, "A file's latest version is
+        // its highest version number"). The feed must order that second newest
+        // version first, and the index must report the highest version — never
+        // whichever record the feed happens to list first.
+        let home = temp_dir("web-same-second");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("doc.md"), "d\n").unwrap();
+        seed_store(
+            &root,
+            &[
+                ("doc.md", 1, "a\n", "create", "2026-12-09T15:27:32Z"),
+                ("doc.md", 2, "b\n", "str_replace", "2026-12-09T15:36:55Z"),
+                ("doc.md", 3, "c\n", "str_replace", "2026-12-09T15:36:55Z"),
+                ("doc.md", 4, "d\n", "str_replace", "2026-12-09T15:36:55Z"),
+            ],
+        );
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let seqs: Vec<u64> = json["changes"]
+            .as_array()
+            .expect("a changes array")
+            .iter()
+            .map(|change| change["seq"].as_u64().expect("a sequence"))
+            .collect();
+        assert_eq!(
+            seqs,
+            [4, 3, 2, 1],
+            "the shared second comes back newest version first: {json}"
+        );
+
+        let (status, body) = http_get(port, "/api/files");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            json["files"][0]["latest_version"], 4,
+            "the index reports the file's highest version: {json}"
+        );
+        assert_eq!(
+            json["files"][0]["last_changed"], "2026-12-09T15:36:55Z",
+            "the latest version's own time: {json}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1289,6 +1564,37 @@ mod tests {
             "{json}"
         );
         assert_eq!(plain["description_changed"], false, "{json}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_changes_carries_each_changes_message() {
+        let home = temp_dir("web-changes-messages");
+        let root = root::root_in(&home);
+        crate::root::ensure(&root).unwrap();
+        let mut create = memory_args("create", "/memories/notes.md", "one\n");
+        create.message = Some("created notes".to_string());
+        crate::ops::run(&root, &create).unwrap();
+        let mut edit = memory_args("str_replace", "/memories/notes.md", "");
+        edit.old_str = Some("one".to_string());
+        edit.new_str = Some("two".to_string());
+        edit.message = Some("changed the value".to_string());
+        crate::ops::run(&root, &edit).unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/changes");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let changes = json["changes"].as_array().expect("a changes array");
+        let first = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 1)
+            .unwrap();
+        let second = changes
+            .iter()
+            .find(|c| c["path"] == "notes.md" && c["seq"] == 2)
+            .unwrap();
+        assert_eq!(first["message"], "created notes", "{json}");
+        assert_eq!(second["message"], "changed the value", "{json}");
     }
 
     #[test]
@@ -1942,8 +2248,16 @@ mod tests {
             "group-row",
             "version_description",
             "description_changed",
+            // The timeline row and tooltip name the change's message (spec:
+            // the message appears in the timeline).
+            "change.message",
+            "function versionTitle",
             // The disclosure is active for any recorded version (task 6.1).
             "latest_version !== null",
+            // The row's latest version is the file's highest recorded version,
+            // not the feed's first entry (spec: `web-ui`, "A file's latest
+            // version is its highest version number").
+            "function highestVersion",
             // Space toggles the selected row's timeline (task 8.1).
             "function toggleFocusedRow",
         ] {
@@ -2011,6 +2325,7 @@ mod tests {
             view_range: None,
             version: None,
             description: None,
+            message: Some("test change".to_string()),
         }
     }
 }

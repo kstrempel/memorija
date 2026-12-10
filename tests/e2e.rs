@@ -150,6 +150,8 @@ fn full_session_over_stdio() {
     // Description guidance (spec: tool description documents descriptions).
     assert!(description.contains("describe"), "{description}");
     assert!(description.contains("description"), "{description}");
+    // Message guidance (spec: tool description documents messages).
+    assert!(description.contains("message"), "{description}");
     assert_eq!(
         tools[0]["inputSchema"]["required"],
         json!(["command", "path"])
@@ -176,12 +178,14 @@ fn full_session_over_stdio() {
     );
     assert!(tools[0]["inputSchema"]["properties"]["version"].is_object());
     assert!(tools[0]["inputSchema"]["properties"]["description"].is_object());
+    assert!(tools[0]["inputSchema"]["properties"]["message"].is_object());
 
     // 3. Create a memory file in a nested directory.
     let (error, text) = client.memory(json!({
         "command": "create",
         "path": "/memories/demo/hello.txt",
-        "file_text": "first line\nsecond line\nthird line\n"
+        "file_text": "first line\nsecond line\nthird line\n",
+        "message": "created the demo file"
     }));
     assert!(!error, "{text}");
     assert!(text.contains("created"), "{text}");
@@ -204,14 +208,16 @@ fn full_session_over_stdio() {
         "command": "str_replace",
         "path": "/memories/demo/hello.txt",
         "old_str": "typo that is not there",
-        "new_str": "x"
+        "new_str": "x",
+        "message": "attempted edit"
     }));
     assert!(error, "missing old_str must be an error result: {text}");
     let (error, text) = client.memory(json!({
         "command": "str_replace",
         "path": "/memories/demo/hello.txt",
         "old_str": "second line",
-        "new_str": "second line, edited"
+        "new_str": "second line, edited",
+        "message": "edited the second line"
     }));
     assert!(!error, "{text}");
     assert!(
@@ -225,7 +231,8 @@ fn full_session_over_stdio() {
         "command": "insert",
         "path": "/memories/demo/hello.txt",
         "insert_line": 0,
-        "insert_text": "top line\n"
+        "insert_text": "top line\n",
+        "message": "prepended a top line"
     }));
     assert!(!error, "{text}");
     assert!(
@@ -256,7 +263,8 @@ fn full_session_over_stdio() {
     let (error, text) = client.memory(json!({
         "command": "restore",
         "path": "/memories/demo/hello.txt",
-        "version": 2
+        "version": 2,
+        "message": "reverted the prepended line"
     }));
     assert!(!error, "{text}");
     let content = std::fs::read_to_string(home.join(".memorija/memories/demo/hello.txt")).unwrap();

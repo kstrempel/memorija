@@ -1,0 +1,20 @@
+<!-- memorija's tab icon: the `~/` prompt in white on the viewer's accent
+     square, square-edged like the rest of the viewer (app.css sets the corner
+     radius to zero).
+
+     This file is the source of truth. `favicon.png` beside it is a 32x32
+     raster fallback for browsers that do not render SVG favicons (Safari
+     before 26); regenerate it from this file after any artwork change:
+
+       qlmanage -t -s 32 -o /tmp src/web/favicon.svg   # -> /tmp/favicon.svg.png
+       rsvg-convert -w 32 -h 32 src/web/favicon.svg -o src/web/favicon.png
+
+     The paths are stroke-only, so the mark does not depend on a font being
+     present: a favicon's SVG is rendered without the page's font stack. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" fill="#0b62d6"/>
+  <path d="M4 17C6.5 12.5 9.5 12.5 11.5 15.5C13.5 18.5 16.5 18.5 19 14"
+        fill="none" stroke="#fff" stroke-width="2.7" stroke-linecap="round"/>
+  <path d="M21.5 25 27 7" fill="none" stroke="#fff" stroke-width="2.9"
+        stroke-linecap="round"/>
+</svg>
