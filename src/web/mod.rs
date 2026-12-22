@@ -417,14 +417,30 @@ fn asset_response_bytes(
     response
 }
 
-/// Every other path (design D1, D10): the shell for a screen address the
-/// client routes itself (including its not-found screen), and a plain JSON
-/// 404 for unknown API paths so a typo never masquerades as a page.
-async fn fallback(uri: axum::http::Uri) -> axum::response::Response {
+/// Every other path (design D1, D10): redirect paths that resolve safely to
+/// an existing file under the memory root to the Reader, return a plain JSON
+/// 404 for unknown API paths so a typo never masquerades as a page, and serve
+/// the shell for everything else so the client renders its not-found screen.
+async fn fallback(
+    State(state): State<WebState>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
     let path = uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_error(StatusCode::NOT_FOUND, format!("No API endpoint at {path}"))
             .into_response();
+    }
+    if let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8()
+        && let Ok(resolved) = crate::paths::resolve(&state.root, &decoded)
+        && !resolved.is_root
+        && resolved.path.is_file()
+        && let Ok(key) = crate::ops::rel_key(&state.root, &resolved)
+    {
+        let target = format!(
+            "/file?path={}",
+            percent_encoding::utf8_percent_encode(&key, markdown::PATH_ENCODE)
+        );
+        return axum::response::Redirect::to(&target).into_response();
     }
     shell().await
 }
@@ -2822,5 +2838,50 @@ mod tests {
             html.contains(r#"href="/file?path=projects/beta.md&amp;from=search""#),
             "from=search preserved: {html}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_memory_path_redirects_to_reader_when_file_exists() {
+        let home = temp_dir("web-direct-redirect");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("dreaming/findings")).unwrap();
+        std::fs::write(
+            root.join("dreaming/findings/2026-12-17-proposal.md"),
+            "status: proposed\n",
+        )
+        .unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, head, _) = http_get_bytes(port, "/dreaming/findings/2026-12-17-proposal.md");
+        assert_eq!(status, 303, "{head}");
+        assert!(
+            head.lines().any(|l| l
+                .eq_ignore_ascii_case("location: /file?path=dreaming/findings/2026-12-17-proposal.md")),
+            "expected Location redirect to Reader: {head}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_missing_or_traversal_path_serves_shell_without_redirect() {
+        let outside = temp_dir("web-direct-outside");
+        std::fs::write(outside.join("secrets.txt"), "top secret\n").unwrap();
+        let home = temp_dir("web-direct-missing");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secrets.txt"), root.join("leak.md")).unwrap();
+        let port = spawn_app(root).await;
+
+        for path in [
+            "/dreaming/findings/missing.md",
+            "/../secrets.txt",
+            "/leak.md",
+        ] {
+            let (status, head, body) = http_get_bytes(port, path);
+            assert_eq!(status, 200, "path={path}: {head}");
+            let html = String::from_utf8(body).unwrap();
+            assert!(html.contains("/app.js"), "serves shell for {path}");
+            assert!(!html.contains("top secret"), "no leak for {path}");
+        }
     }
 }
