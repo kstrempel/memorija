@@ -88,7 +88,8 @@ After that first line, write these sections in order:
 
 - **Summary** — a short paragraph: what changed and why.
 - **Proposed documents** — every proposal still marked `proposed`, each with a
-  link and the note it concerns, so the user can review them.
+  link using a root-relative path (e.g. `/dreaming/findings/<date>-<slug>.md`)
+  and the note it concerns, so the user can review them.
 - **Changed notes** — the notes this run created or edited.
 - **Marked stale** — the notes this run marked stale, with why.
 - **Open questions** — anything you could not settle and the user should decide.

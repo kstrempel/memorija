@@ -1,6 +1,7 @@
 //! Command-line interface of the binary (spec: `cli`).
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -41,8 +42,19 @@ pub const AFTER_HELP: &str = concat!(
     after_help = AFTER_HELP
 )]
 pub struct Cli {
+    /// Override the memory root directory (also via MEMORIJA_ROOT)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub root: Option<PathBuf>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// Parsed CLI invocation: optional `--root` override plus the resolved subcommand.
+#[derive(Debug, Clone)]
+pub struct ParsedCli {
+    pub root: Option<PathBuf>,
+    pub command: Command,
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -52,23 +64,42 @@ pub enum Command {
     /// Start the local, read-only web viewer
     Web(WebArgs),
     /// List every memory file with its line count
-    List,
+    List(ListArgs),
     /// Print one memory file, or one of its recorded versions
     Show(ShowArgs),
     /// Print a file's version timeline (version, time, cause)
-    Versions {
-        /// The memory file to inspect
-        file: String,
-    },
+    Versions(VersionsArgs),
     /// Print the global change log, newest first
-    Changes {
-        /// Timespan: <n>h, <n>d, <n>w, <n>m (a rolling 30-day window),
-        /// YYYY-MM-DD, START..END, or all [default: 7d]
-        #[arg(value_parser = timespan)]
-        timespan: Option<crate::inspect::Timespan>,
-    },
+    Changes(ChangesArgs),
     /// Search memory files by meaning
     Search(SearchArgs),
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct ListArgs {
+    /// Print JSON instead of tab-delimited text
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct VersionsArgs {
+    /// The memory file to inspect
+    pub file: String,
+    /// Print JSON instead of tab-delimited text
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct ChangesArgs {
+    /// Timespan: <n>h, <n>d, <n>w, <n>m (a rolling 30-day window),
+    /// YYYY-MM-DD, START..END, or all [default: 7d]
+    #[arg(value_parser = timespan)]
+    pub timespan: Option<crate::inspect::Timespan>,
+    /// Print JSON instead of tab-delimited text
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// The clap value parser for the `changes` timespan: grammar errors surface
@@ -103,6 +134,10 @@ pub struct SearchArgs {
 
     /// Limit the search to files at or under this path
     pub path: Option<String>,
+
+    /// Print JSON instead of tab-delimited text
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -176,11 +211,12 @@ impl ServeArgs {
 /// Parse the process arguments into the resolved subcommand, applying the
 /// bare-invocation default (`serve --stdio`) and the serve-argument
 /// validation. Invalid input exits with a clap usage error.
-pub fn parse_command() -> Command {
-    let command = match Cli::try_parse() {
-        Ok(cli) => cli.command.unwrap_or(Command::Serve(ServeArgs::default())),
+pub fn parse_cli() -> ParsedCli {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    let command = cli.command.unwrap_or(Command::Serve(ServeArgs::default()));
     if let Command::Serve(args) = &command
         && let Err(message) = args.validate()
     {
@@ -188,7 +224,10 @@ pub fn parse_command() -> Command {
             .error(ErrorKind::ArgumentConflict, message)
             .exit();
     }
-    command
+    ParsedCli {
+        root: cli.root,
+        command,
+    }
 }
 
 #[cfg(test)]
@@ -497,7 +536,7 @@ mod tests {
 
     #[test]
     fn list_parses_as_a_subcommand() {
-        assert!(matches!(parse_command(&["list"]), Ok(Command::List)));
+        assert!(matches!(parse_command(&["list"]), Ok(Command::List(_))));
     }
 
     #[test]
@@ -553,7 +592,10 @@ mod tests {
     #[test]
     fn versions_parses_the_file_argument() {
         match parse_command(&["versions", "notes.md"]).unwrap() {
-            Command::Versions { file } => assert_eq!(file, "notes.md"),
+            Command::Versions(args) => {
+                assert_eq!(args.file, "notes.md");
+                assert!(!args.json);
+            }
             other => panic!("expected versions: {other:?}"),
         }
         let err = parse_command(&["versions"]).unwrap_err();
@@ -567,7 +609,10 @@ mod tests {
     #[test]
     fn changes_parses_all_timespan_forms() {
         match parse_command(&["changes"]).unwrap() {
-            Command::Changes { timespan } => assert_eq!(timespan, None),
+            Command::Changes(args) => {
+                assert_eq!(args.timespan, None);
+                assert!(!args.json);
+            }
             other => panic!("expected changes: {other:?}"),
         }
         for (spec, expected) in [
@@ -579,9 +624,10 @@ mod tests {
             ("all", crate::inspect::Timespan::All),
         ] {
             match parse_command(&["changes", spec]).unwrap() {
-                Command::Changes {
+                Command::Changes(ChangesArgs {
                     timespan: Some(parsed),
-                } => assert_eq!(parsed, expected, "{spec}"),
+                    ..
+                }) => assert_eq!(parsed, expected, "{spec}"),
                 other => panic!("expected changes: {other:?}"),
             }
         }
@@ -632,5 +678,34 @@ mod tests {
         let err = parse_command(&["help", "search"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         assert!(err.to_string().contains("QUERY"), "names the query: {err}");
+    }
+
+    #[test]
+    fn global_root_and_json_flags_parse() {
+        let cli =
+            Cli::try_parse_from(["memorija", "--root", "/tmp/mem", "list", "--json"]).unwrap();
+        assert_eq!(cli.root, Some(PathBuf::from("/tmp/mem")));
+        assert!(matches!(
+            cli.command,
+            Some(Command::List(ListArgs { json: true }))
+        ));
+
+        let cli = Cli::try_parse_from(["memorija", "versions", "a.md", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Versions(VersionsArgs { json: true, .. }))
+        ));
+
+        let cli = Cli::try_parse_from(["memorija", "changes", "24h", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Changes(ChangesArgs { json: true, .. }))
+        ));
+
+        let cli = Cli::try_parse_from(["memorija", "search", "q", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Search(SearchArgs { json: true, .. }))
+        ));
     }
 }

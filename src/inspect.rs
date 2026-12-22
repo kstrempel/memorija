@@ -21,31 +21,52 @@ use crate::versions;
 /// Run one inspection command; `main` dispatches the non-serve variants here.
 /// Errors come back as `Error: ...` strings for stderr with a non-zero exit,
 /// mirroring `ops`' message style (design D6).
-pub fn run(command: &cli::Command) -> Result<(), String> {
+pub fn run(cli_root: Option<&Path>, command: &cli::Command) -> Result<(), String> {
     match command {
-        cli::Command::List => {
-            let root = resolve_root()?;
-            print!("{}", list_output(root.path())?);
+        cli::Command::List(args) => {
+            let root = resolve_root_with(cli_root)?;
+            if args.json {
+                println!("{}", list_json(root.path())?);
+            } else {
+                print!("{}", list_output(root.path())?);
+            }
             Ok(())
         }
-        cli::Command::Show(args) => show(args),
-        cli::Command::Versions { file } => {
-            let root = resolve_root()?;
-            print!("{}", versions_output(root.path(), file)?);
+        cli::Command::Show(args) => show(cli_root, args),
+        cli::Command::Versions(args) => {
+            let root = resolve_root_with(cli_root)?;
+            if args.json {
+                println!("{}", versions_json(root.path(), &args.file)?);
+            } else {
+                print!("{}", versions_output(root.path(), &args.file)?);
+            }
             Ok(())
         }
-        cli::Command::Changes { timespan } => {
-            let root = resolve_root()?;
-            print!("{}", changes_output(root.path(), timespan.as_ref())?);
+        cli::Command::Changes(args) => {
+            let root = resolve_root_with(cli_root)?;
+            if args.json {
+                println!("{}", changes_json(root.path(), args.timespan.as_ref())?);
+            } else {
+                print!("{}", changes_output(root.path(), args.timespan.as_ref())?);
+            }
             Ok(())
         }
         cli::Command::Search(args) => {
-            let root = resolve_root()?;
-            match root {
-                MemoryRoot::Missing(_) => println!("no memories yet"),
-                MemoryRoot::Present(path) => {
-                    let scope = args.path.as_deref().unwrap_or("");
-                    print!("{}", search_output(&path, &args.query, scope)?);
+            let root = resolve_root_with(cli_root)?;
+            let scope = args.path.as_deref().unwrap_or("");
+            if args.json {
+                match root {
+                    MemoryRoot::Missing(_) => println!("[]"),
+                    MemoryRoot::Present(path) => {
+                        println!("{}", search_json(&path, &args.query, scope)?);
+                    }
+                }
+            } else {
+                match root {
+                    MemoryRoot::Missing(_) => println!("no memories yet"),
+                    MemoryRoot::Present(path) => {
+                        print!("{}", search_output(&path, &args.query, scope)?);
+                    }
                 }
             }
             Ok(())
@@ -53,6 +74,125 @@ pub fn run(command: &cli::Command) -> Result<(), String> {
         cli::Command::Serve(_) => unreachable!("serve never reaches the inspection layer"),
         cli::Command::Web(_) => unreachable!("web never reaches the inspection layer"),
     }
+}
+
+#[derive(serde::Serialize)]
+struct ListJsonEntry {
+    path: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lines: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+fn list_json(root: &Path) -> Result<String, String> {
+    let MemoryRoot::Present(root) = inspect_root(root) else {
+        return Ok("[]".to_string());
+    };
+    let latest = store_latest(&root)?;
+    let mut entries = Vec::new();
+    for (line_count, relative, _key) in crate::ops::walk(&root, &root, &root)? {
+        if relative.ends_with('/') {
+            entries.push(ListJsonEntry {
+                path: relative,
+                kind: "dir",
+                lines: None,
+                latest_version: None,
+                description: None,
+            });
+        } else {
+            let meta = latest.get(&relative);
+            entries.push(ListJsonEntry {
+                path: relative,
+                kind: "file",
+                lines: line_count.parse::<usize>().ok(),
+                latest_version: meta.map(|(seq, _)| *seq),
+                description: meta.and_then(|(_, d)| d.clone()),
+            });
+        }
+    }
+    serde_json::to_string_pretty(&entries)
+        .map_err(|e| format!("Error: cannot serialize list output: {e}"))
+}
+
+#[derive(serde::Serialize)]
+struct VersionJsonEntry {
+    version: u64,
+    recorded_at: String,
+    cause: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+fn versions_json(root: &Path, file: &str) -> Result<String, String> {
+    let MemoryRoot::Present(root) = inspect_root(root) else {
+        return Ok("[]".to_string());
+    };
+    let target = paths::resolve(&root, file)?;
+    if target.is_root {
+        return Err("Error: the memory root itself has no version records".to_string());
+    }
+    std::fs::symlink_metadata(&target.path).map_err(|_| missing(file))?;
+    let rel = ops::rel_key(&root, &target)?;
+    let records = versions::read(&versions::store_dir(&root), &rel)?;
+    if records.is_empty() {
+        return Err(format!(
+            "Error: {file} has no version history (it was never changed through this tool)."
+        ));
+    }
+    let entries: Vec<VersionJsonEntry> = records
+        .into_iter()
+        .map(|r| VersionJsonEntry {
+            version: r.seq,
+            recorded_at: r.recorded_at,
+            cause: r.cause,
+            message: r.message,
+            description: r.description,
+        })
+        .collect();
+    serde_json::to_string_pretty(&entries)
+        .map_err(|e| format!("Error: cannot serialize versions output: {e}"))
+}
+
+fn changes_json(root: &Path, timespan: Option<&Timespan>) -> Result<String, String> {
+    let MemoryRoot::Present(root) = inspect_root(root) else {
+        return Ok("[]".to_string());
+    };
+    let records = scan_changes(&root, timespan)?;
+    serde_json::to_string_pretty(&records)
+        .map_err(|e| format!("Error: cannot serialize changes output: {e}"))
+}
+
+#[derive(serde::Serialize)]
+struct SearchJsonHit {
+    path: String,
+    score: f32,
+    start_line: usize,
+    end_line: usize,
+    excerpt: String,
+    chunk: String,
+}
+
+fn search_json(root: &Path, query: &str, scope: &str) -> Result<String, String> {
+    let hits = crate::search::search_with_model(root, query, scope, crate::search::DEFAULT_LIMIT)?;
+    let out: Vec<SearchJsonHit> = hits
+        .into_iter()
+        .map(|h| SearchJsonHit {
+            path: h.path,
+            score: h.score,
+            start_line: h.start_line,
+            end_line: h.end_line,
+            excerpt: h.excerpt,
+            chunk: h.chunk,
+        })
+        .collect();
+    serde_json::to_string_pretty(&out)
+        .map_err(|e| format!("Error: cannot serialize search output: {e}"))
 }
 
 /// The output of `search`: the ranked files, each with its score, matching line
@@ -150,14 +290,18 @@ fn store_latest(
             .map(|entry| entry.path())
             .collect();
         files.sort();
+        let mut seen = std::collections::HashSet::new();
         for file in files {
             let encoded = file
                 .file_stem()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let rel = crate::versions::decode_key(&encoded);
-            if let Some(last) = crate::versions::read(&store, &rel)?.last() {
-                latest.insert(rel, (last.seq, last.description.clone()));
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            if let Some(meta) = crate::versions::latest_meta(&store, &rel)? {
+                latest.insert(rel, meta);
             }
         }
     }
@@ -166,8 +310,8 @@ fn store_latest(
 
 /// The `show` subcommand: print one memory file (or one recorded version),
 /// raw or rendered per the TTY gate (design D2).
-fn show(args: &cli::ShowArgs) -> Result<(), String> {
-    let root = resolve_root()?;
+fn show(cli_root: Option<&Path>, args: &cli::ShowArgs) -> Result<(), String> {
+    let root = resolve_root_with(cli_root)?;
     let root = match root {
         MemoryRoot::Missing(_) => {
             print!("no memories yet");
@@ -308,7 +452,11 @@ fn parse_date(spec: &str) -> Result<i64, ()> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return Err(());
     }
-    Ok(days_from_civil(year, month, day))
+    let days = days_from_civil(year, month, day);
+    if crate::versions::civil_from_days(days) != (year, month, day) {
+        return Err(());
+    }
+    Ok(days)
 }
 
 /// `(year, month, day)` in the proleptic Gregorian calendar to days since the
@@ -414,6 +562,7 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
             .map(|entry| entry.path())
             .collect();
         files.sort();
+        let mut seen = std::collections::HashSet::new();
         for file in files {
             // Decode the store file name back to the recorded path.
             let encoded = file
@@ -421,6 +570,9 @@ pub fn scan_changes(root: &Path, timespan: Option<&Timespan>) -> Result<Vec<Chan
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let rel = crate::versions::decode_key(&encoded);
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
             per_path.push(crate::versions::read(&store, &rel)?);
         }
     }
@@ -547,8 +699,9 @@ impl MemoryRoot {
 
 /// Resolve the memory root without ever creating it: `root::resolve` only
 /// computes the path, and existence decides the fresh-machine condition.
-pub fn resolve_root() -> Result<MemoryRoot, String> {
-    let root = root::resolve().map_err(|e| format!("Error: cannot locate the memory root: {e}"))?;
+pub fn resolve_root_with(cli_root: Option<&Path>) -> Result<MemoryRoot, String> {
+    let root = root::resolve_with(cli_root)
+        .map_err(|e| format!("Error: cannot locate the memory root: {e}"))?;
     Ok(inspect_root(&root))
 }
 
@@ -1196,5 +1349,87 @@ mod tests {
         let out = search_output(&root, "deploy", "").unwrap();
         assert!(out.contains("deploy.md"), "{out}");
         assert!(out.contains("how to deploy"), "{out}");
+    }
+
+    #[test]
+    fn scan_changes_and_store_latest_deduplicate_legacy_and_canonical_keys() {
+        let home = temp_dir("inspect-dedup");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        let store = versions::store_dir(&root);
+        std::fs::create_dir_all(&store).unwrap();
+
+        let canonical = store.join("projects%2Fa.md.jsonl");
+        let legacy = store.join("projects%5Ca.md.jsonl");
+        let rec = serde_json::json!({
+            "path": "projects/a.md",
+            "seq": 1,
+            "content": "hello\n",
+            "cause": "create",
+            "recorded_at": "2026-12-01T10:00:00Z",
+            "description": "alpha"
+        });
+        let line = format!("{rec}\n");
+        std::fs::write(&canonical, &line).unwrap();
+        std::fs::write(&legacy, &line).unwrap();
+
+        let changes = scan_changes(&root, Some(&Timespan::All)).unwrap();
+        assert_eq!(changes.len(), 1, "canonical path emitted once: {changes:?}");
+        let latest = store_latest(&root).unwrap();
+        assert_eq!(
+            latest.get("projects/a.md"),
+            Some(&(1, Some("alpha".to_string())))
+        );
+    }
+
+    #[test]
+    fn parse_date_rejects_invalid_calendar_dates() {
+        assert!(parse_timespan("2026-02-31").is_err());
+        assert!(parse_timespan("2025-02-29").is_err());
+        assert!(parse_timespan("2026-04-31").is_err());
+        assert!(parse_timespan("2024-02-29").is_ok());
+    }
+
+    #[test]
+    fn json_outputs_are_valid_json() {
+        let home = temp_dir("inspect-json");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        ops::run(
+            &root,
+            &memory_args("create", "/memories/note.md", "hello world\n"),
+        )
+        .unwrap();
+
+        let list_val: serde_json::Value = serde_json::from_str(&list_json(&root).unwrap()).unwrap();
+        assert!(
+            list_val
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == "note.md")
+        );
+
+        let ver_val: serde_json::Value =
+            serde_json::from_str(&versions_json(&root, "note.md").unwrap()).unwrap();
+        assert_eq!(ver_val[0]["version"], 1);
+
+        let chg_val: serde_json::Value =
+            serde_json::from_str(&changes_json(&root, Some(&Timespan::All)).unwrap()).unwrap();
+        assert_eq!(chg_val[0]["path"], "note.md");
+
+        crate::search::set_search_override(Box::new(|_root, _q, _s, _l| {
+            Ok(vec![crate::search::Hit {
+                path: "note.md".to_string(),
+                score: 0.9,
+                start_line: 1,
+                end_line: 1,
+                excerpt: "hello world".to_string(),
+                chunk: "hello world".to_string(),
+            }])
+        }));
+        let sch_val: serde_json::Value =
+            serde_json::from_str(&search_json(&root, "hello", "").unwrap()).unwrap();
+        assert_eq!(sch_val[0]["path"], "note.md");
     }
 }
