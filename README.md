@@ -5,20 +5,20 @@ markdown and text files under `~/.memorija/memories`, exposed through a single
 `memory` tool.
 
 memorija implements Anthropic's [memory tool](https://docs.claude.com/en/docs/agents-and-tools/tool-use/memory-tool)
-interface (`memory_20250818`): one tool with nine file commands, designed so the
+interface (`memory_20250818`): one tool with ten file commands, designed so the
 model manages its own memory without extra prompting logic on your side. The
 memory is just files, so it stays readable, greppable, versionable, and safe to
 back up or edit by hand.
 
 ## Features
 
-- **Single `memory` tool** with the nine commands `view`, `create`,
-  `str_replace`, `insert`, `delete`, `rename`, `describe`, `history`, and
-  `restore`, an additive extension of Anthropic's reference schema.
-- **Files as storage** — the memory root is `~/.memorija/memories`, created and
-  seeded with a `MEMORY.md` on first launch. An existing root is never
-  overwritten. The home directory comes from `$HOME`, or `%USERPROFILE%` on
-  Windows where `HOME` is normally unset.
+- **Single `memory` tool** with the ten commands `view`, `create`,
+  `str_replace`, `insert`, `delete`, `rename`, `describe`, `history`,
+  `restore`, and `search`, an additive extension of Anthropic's reference schema.
+- **Files as storage** — the memory root defaults to `~/.memorija/memories`,
+  created and seeded with a `MEMORY.md` on first launch (override with `--root`
+  or `MEMORIJA_ROOT`). An existing root is never overwritten. The home directory
+  comes from `$HOME`, or `%USERPROFILE%` on Windows where `HOME` is normally unset.
 - **Versioned edits** — every change to a memory file is recorded, with
   `history`, `view` at a past version, and `restore` to undo any change
   (see [Versioning](#versioning)).
@@ -120,17 +120,18 @@ authentication**; it warns on startup when binding to a non-loopback address.
 ### CLI
 
 ```
-memorija [--version]
+memorija [--root <path>] [--version]
 memorija serve [--stdio | --http] [--host <address>] [--port <number>]
 memorija web [--host <address>] [--port <number>] [--no-open]
-memorija list
+memorija list [--json]
 memorija show <file> [version] [--raw | --render]
-memorija versions <file>
-memorija changes [timespan]
-memorija search <query> [path]
+memorija versions <file> [--json]
+memorija changes [timespan] [--json]
+memorija search <query> [path] [--json]
 memorija help [command]
 ```
 
+- `--root <path>` — override the memory root directory for this invocation (takes precedence over `MEMORIJA_ROOT` and `~/.memorija/memories`; the shared embedding model cache stays under `~/.memorija/models`)
 - `--version` — print the tool name, version, and build date (e.g. `memorija 0.1.1 (built 2026-11-05)`), then exit without starting the server
 - `--stdio` — serve over stdio (default; also the bare-invocation default)
 - `--http` — serve over Streamable HTTP (default port 8080, default host `127.0.0.1`)
@@ -141,6 +142,7 @@ memorija help [command]
 - `changes [timespan]` — print a global change log across all files, newest first, each line ending with the change's message; `timespan` is `24h`-style durations, a `YYYY-MM-DD` date, a `START..END` date range, or `all` (default: last 7 days)
 - `search <query> [path]` — find memory files by meaning, most relevant first, each with its score, matching line range, and an excerpt; `path` scopes the search to a directory. The first search downloads the embedding model (about 130 MB, cached under `~/.memorija/models`) and builds a derived index beside the memory root (see [Search](#search))
 - `list`, `show`, `versions`, and `changes` are read-only and never create or seed the memory root or the version store; `search` may build the derived index under `~/.memorija/index` but never changes a memory file or a version record
+- `--json` — supported on `list`, `versions`, `changes`, and `search` to emit structured JSON instead of tab-delimited text
 - `memorija help` shows the tool's purpose, version, build date, and usage
 - Invalid invocations exit non-zero and never create the memory root
 
@@ -329,7 +331,8 @@ and optional.
 | `rename`      | `path`, `new_path` | Move or rename |
 | `describe`    | `path`, `description` | Set a file's description alone, recording a version whose content is unchanged |
 | `history`     | `path`          | Show a file's version timeline |
-| `restore`     | `path`, `version`, `message` | Revert a file to a past version by recording a new one |
+| `restore`     | `path`, `version`, `message` | Revert a file to a past version by recording a new one (recreates deleted files with history) |
+| `search`      | `path`, `query` | Find memory files by meaning under `path` |
 
 `create`, `str_replace`, and `insert` also accept an optional `description`;
 when it is omitted, the recorded version keeps the file's current description.
@@ -360,10 +363,9 @@ file is deleted or renamed.
   rewritten, so a restore is itself undoable.
 
 A file's description is per path, like its history: a `rename` does not carry
-the description to the new path.
-
-Undoing a deletion of the file itself is not covered yet: `restore` requires
-the file to exist.
+the description to the new path. A deleted file with recorded version history
+can be restored with `restore`, which recreates the file and appends a new
+`restore` version record.
 
 ## Search
 

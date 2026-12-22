@@ -326,12 +326,17 @@ Selecting a change or a file SHALL show it in the Reader at its own address carr
 
 ### Requirement: Changes appear without manual reload
 
-While any screen is open, the viewer SHALL detect newly recorded changes in the version store and newly appearing or disappearing files in the memory root, and update the visible screen automatically without the user reloading or losing live updates when switching screens.
+While any screen is open, the viewer SHALL detect newly recorded changes in the version store and newly appearing, modified, or disappearing files anywhere under the memory root (including subdirectories), and update the visible screen automatically without the user reloading or losing live updates when switching screens.
 
 #### Scenario: Agent records a change while the page is open
 
 - **WHEN** an agent session records a new version of a memory file while the Changes screen is open
 - **THEN** the feed gains that change within a few seconds without user action
+
+#### Scenario: External change in a subdirectory is detected
+
+- **WHEN** a file in a subdirectory of the memory root is created, modified, or deleted outside the `memory` tool while the viewer is open
+- **THEN** the viewer detects the change and updates the open screen within a few seconds without a reload
 
 #### Scenario: Agent records a change while the Reader is open
 
@@ -1260,12 +1265,17 @@ viewer, and SHALL request nothing from a third-party origin.
 
 ### Requirement: Reader opens links between memory documents
 
-When the Reader renders a memory file's markdown, a link whose target resolves to an existing file under the memory root SHALL become an in-app link that opens that file in the Reader, in the current content and in every recorded version. Every other link SHALL keep the target written in the document.
+When the Reader renders a memory file's markdown, a link whose target resolves to an existing file under the memory root SHALL become an in-app link that opens that file in the Reader (preserving the originating list context `changes`, `files`, or `search`), in the current content and in every recorded version. Every other link SHALL keep the target written in the document.
 
 #### Scenario: Relative link to an existing memory file
 
 - **WHEN** a memory file contains a link such as `[alpha](projects/alpha.md)` and that file exists in the memory root
 - **THEN** the Reader renders the link so that following it opens that file in the Reader, without leaving the viewer
+
+#### Scenario: Link opened from Search preserves search context
+
+- **WHEN** the user opens a file from the Search screen and follows an internal link to another memory file
+- **THEN** the opened file's back link still returns to the Search screen
 
 #### Scenario: Link in a recorded version
 
