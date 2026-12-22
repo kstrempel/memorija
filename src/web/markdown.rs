@@ -476,7 +476,10 @@ mod tests {
             "projects/alpha.md",
             "changes",
         );
-        assert!(!html.contains("<a"), "must refuse traversal without fallback: {html}");
+        assert!(
+            !html.contains("<a"),
+            "must refuse traversal without fallback: {html}"
+        );
         assert!(html.contains("escape"), "{html}");
     }
 }

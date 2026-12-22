@@ -421,10 +421,7 @@ fn asset_response_bytes(
 /// an existing file under the memory root to the Reader, return a plain JSON
 /// 404 for unknown API paths so a typo never masquerades as a page, and serve
 /// the shell for everything else so the client renders its not-found screen.
-async fn fallback(
-    State(state): State<WebState>,
-    uri: axum::http::Uri,
-) -> axum::response::Response {
+async fn fallback(State(state): State<WebState>, uri: axum::http::Uri) -> axum::response::Response {
     let path = uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_error(StatusCode::NOT_FOUND, format!("No API endpoint at {path}"))
@@ -2855,8 +2852,9 @@ mod tests {
         let (status, head, _) = http_get_bytes(port, "/dreaming/findings/2026-12-17-proposal.md");
         assert_eq!(status, 303, "{head}");
         assert!(
-            head.lines().any(|l| l
-                .eq_ignore_ascii_case("location: /file?path=dreaming/findings/2026-12-17-proposal.md")),
+            head.lines().any(|l| l.eq_ignore_ascii_case(
+                "location: /file?path=dreaming/findings/2026-12-17-proposal.md"
+            )),
             "expected Location redirect to Reader: {head}"
         );
     }
