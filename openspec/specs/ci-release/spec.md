@@ -39,19 +39,19 @@ The automated checks SHALL verify that the code is formatted, that it produces n
 - **WHEN** a change breaks a test
 - **THEN** the check fails and reports the failing test
 
-### Requirement: Every supported target is built on every change
+### Requirement: CI builds Linux and Windows release targets on every change
 
-The automated checks SHALL compile the crate for every target the project ships, so a change that breaks one platform is caught before release.
+The automated checks SHALL compile an optimized binary for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc` on every change, so a change that breaks either CI-built platform is caught before release. `aarch64-apple-darwin` is tested on macOS by the test matrix and built by the release workflow rather than by the per-change CI build matrix.
 
-#### Scenario: All supported targets compile
+#### Scenario: CI-built targets compile
 
 - **WHEN** the automated checks run for a change
-- **THEN** an optimized binary is built for each supported target and each build is reported separately
+- **THEN** an optimized binary is built for `x86_64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`, each build is reported separately, and no `aarch64-apple-darwin` release build runs
 
 #### Scenario: A platform-only break is caught
 
-- **WHEN** a change compiles on one platform but not on another
-- **THEN** the check for the failing target fails while the passing targets still report success
+- **WHEN** a change compiles on one CI-built platform but not the other
+- **THEN** the check for the failing target fails while the passing target still reports success
 
 ### Requirement: Supported targets
 

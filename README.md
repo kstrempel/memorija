@@ -523,14 +523,16 @@ Specs and change history live under [`openspec/`](openspec/). See
 
 `.github/workflows/ci.yml` runs on every push to `main` and every pull request:
 `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`,
-the test suite on Ubuntu, macOS and Windows, and a release build for each
-supported target — `x86_64-unknown-linux-gnu` (on `ubuntu-24.04`; see
-[Linux builds and the ONNX Runtime floor](#linux-builds-and-the-onnx-runtime-floor)),
-`aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`. macOS is supported
-on Apple silicon only: Intel macOS has no prebuilt ONNX Runtime (which the local
-embedding model needs) and is not shipped. Tests that need Unix symlinks are
-`#[cfg(unix)]`, so the Windows run compiles and runs everything else. The memory
-root is found through `$HOME`, falling back to `%USERPROFILE%` on Windows.
+the test suite on Ubuntu, macOS and Windows, and release builds for
+`x86_64-unknown-linux-gnu` (on `ubuntu-24.04`; see
+[Linux builds and the ONNX Runtime floor](#linux-builds-and-the-onnx-runtime-floor))
+and `x86_64-pc-windows-msvc`. The Apple silicon target (`aarch64-apple-darwin`)
+is exercised by the macOS test run and built by the release workflow rather than
+by CI release builds. macOS is supported on Apple silicon only: Intel macOS has
+no prebuilt ONNX Runtime (which the local embedding model needs) and is not
+shipped. Tests that need Unix symlinks are `#[cfg(unix)]`, so the Windows run
+compiles and runs everything else. The memory root is found through `$HOME`,
+falling back to `%USERPROFILE%` on Windows.
 
 To release, bump the version in `Cargo.toml`, commit, and push a tag with that
 version:
