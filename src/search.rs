@@ -64,10 +64,10 @@ pub fn index_dir(root: &Path) -> PathBuf {
     beside(root, "index")
 }
 
-/// The model-weight cache directory for a memory root: a `models` directory
-/// beside the root (`~/.memorija/memories` → `~/.memorija/models`).
+/// The model-weight cache directory: `~/.memorija/models` when a home
+/// directory is set, falling back to `models` beside `root`.
 pub fn models_dir(root: &Path) -> PathBuf {
-    beside(root, "models")
+    crate::root::default_models_dir().unwrap_or_else(|| beside(root, "models"))
 }
 
 fn beside(root: &Path, name: &str) -> PathBuf {
@@ -200,6 +200,7 @@ fn pack_section(
     overlap_lines: usize,
     out: &mut Vec<Chunk>,
 ) {
+    let max_chars = max_chars.max(1);
     let mut chunk_start = start;
     let mut index = start;
     let mut used = 0usize;
@@ -213,11 +214,52 @@ fn pack_section(
             used = 0;
             continue;
         }
+        if used == 0 && line_len > max_chars {
+            push_split_line(lines[index], index + 1, max_chars, out);
+            chunk_start = index + 1;
+            index += 1;
+            continue;
+        }
         used += line_len;
         index += 1;
     }
     if chunk_start < end {
         push_chunk(lines, chunk_start, end, out);
+    }
+}
+
+/// Split a single line exceeding `max_chars` into bounded chunks, preferring
+/// whitespace boundaries when available.
+fn push_split_line(line: &str, line_number: usize, max_chars: usize, out: &mut Vec<Chunk>) {
+    let mut rest = line;
+    while !rest.is_empty() {
+        let char_count = rest.chars().count();
+        if char_count <= max_chars {
+            out.push(Chunk {
+                start_line: line_number,
+                end_line: line_number,
+                text: rest.to_string(),
+            });
+            break;
+        }
+        let hard_end = rest
+            .char_indices()
+            .nth(max_chars)
+            .map(|(byte_idx, _)| byte_idx)
+            .unwrap_or(rest.len());
+        let split_at = rest[..hard_end]
+            .rfind(char::is_whitespace)
+            .filter(|&pos| pos > 0)
+            .unwrap_or(hard_end);
+        let piece = rest[..split_at].trim_end();
+        if !piece.is_empty() {
+            out.push(Chunk {
+                start_line: line_number,
+                end_line: line_number,
+                text: piece.to_string(),
+            });
+        }
+        rest = rest[split_at..].trim_start();
     }
 }
 
@@ -353,20 +395,22 @@ fn refresh(root: &Path, embedder: &mut dyn Embedder) -> Result<Index, String> {
         overlap_lines: CHUNK_OVERLAP_LINES,
     };
     let dir = index_dir(root);
-    let reusable = match read_index(&dir) {
-        Some((existing, records)) if existing == meta => group_by_path(records),
-        _ => HashMap::new(),
+    let (had_valid_index, mut reusable) = match read_index(&dir) {
+        Some((existing, records)) if existing == meta => (true, group_by_path(records)),
+        _ => (false, HashMap::new()),
     };
+    let mut dirty = !had_valid_index;
 
     let mut records = Vec::new();
     for file in memory_files(root)? {
-        if let Some((seq, mtime, chunks)) = reusable.get(&file.key)
-            && *seq == file.seq
-            && *mtime == file.mtime
+        if let Some((seq, mtime, chunks)) = reusable.remove(&file.key)
+            && seq == file.seq
+            && mtime == file.mtime
         {
-            records.extend(chunks.iter().cloned());
+            records.extend(chunks);
             continue;
         }
+        dirty = true;
         let chunks = chunk(&file.content, meta.chunk_chars, meta.overlap_lines);
         if chunks.is_empty() {
             continue;
@@ -390,8 +434,13 @@ fn refresh(root: &Path, embedder: &mut dyn Embedder) -> Result<Index, String> {
             });
         }
     }
+    if !reusable.is_empty() {
+        dirty = true;
+    }
 
-    write_index(&dir, &meta, &records)?;
+    if dirty {
+        write_index(&dir, &meta, &records)?;
+    }
     Ok(Index { meta, records })
 }
 
@@ -447,9 +496,8 @@ fn collect_files(
             .strip_prefix(key_root)
             .map(crate::paths::key_string)
             .unwrap_or_else(|_| crate::paths::key_string(&path));
-        let seq = crate::versions::read(store, &key)?
-            .last()
-            .map(|record| record.seq)
+        let seq = crate::versions::latest_meta(store, &key)?
+            .map(|(seq, _)| seq)
             .unwrap_or(0);
         let mtime = mtime_millis(&meta);
         out.push(FileEntry {
@@ -565,9 +613,18 @@ fn rank(
         }
     }
 
-    let mut hits: Vec<Hit> = best
+    let mut ranked: Vec<(f32, &ChunkRecord)> = best
         .into_values()
         .filter(|(score, _)| *score >= MIN_SCORE)
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
+    ranked.truncate(limit);
+    let hits: Vec<Hit> = ranked
+        .into_iter()
         .map(|(score, record)| {
             let chunk = chunk_of(root, record);
             Hit {
@@ -580,13 +637,6 @@ fn rank(
             }
         })
         .collect();
-    hits.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    hits.truncate(limit);
     Ok(hits)
 }
 
@@ -1136,5 +1186,59 @@ mod tests {
         walk(dir, dir, &mut out);
         out.sort();
         out
+    }
+
+    #[test]
+    fn oversized_single_line_is_split_into_bounded_chunks() {
+        let line = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+        let chunks = chunk(line, 20, CHUNK_OVERLAP_LINES);
+        assert!(chunks.len() > 1, "oversized single line should split");
+        for c in &chunks {
+            assert_eq!(c.start_line, 1);
+            assert_eq!(c.end_line, 1);
+            assert!(c.text.chars().count() <= 20, "chunk too long: {}", c.text);
+        }
+        let rejoined = chunks
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(rejoined, line);
+
+        // Multi-byte UTF-8 without spaces splits cleanly on char boundaries.
+        let utf8 = "äöü".repeat(10);
+        let utf8_chunks = chunk(&utf8, 7, 0);
+        assert!(utf8_chunks.len() > 1);
+        assert!(utf8_chunks.iter().all(|c| c.text.chars().count() <= 7));
+    }
+
+    #[test]
+    fn repeat_search_without_changes_does_not_rewrite_index() {
+        let root = setup("search-noop-refresh");
+        write(&root, "note.md", "deployment checklist\n");
+        let mut embedder = FakeEmbedder::new(64);
+        search(&root, &mut embedder, "deploy", "", 5).unwrap();
+        let index_path = index_dir(&root).join("index.jsonl");
+        let mtime_before = fs::metadata(&index_path).unwrap().modified().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        search(&root, &mut embedder, "deploy", "", 5).unwrap();
+        let mtime_after = fs::metadata(&index_path).unwrap().modified().unwrap();
+        assert_eq!(
+            mtime_before, mtime_after,
+            "unchanged index is not rewritten"
+        );
+    }
+
+    #[test]
+    fn rank_truncates_to_limit_with_many_matching_files() {
+        let root = setup("search-limit");
+        for i in 0..12 {
+            write(&root, &format!("doc-{i:02}.md"), "rust memory search\n");
+        }
+        let mut embedder = FakeEmbedder::new(64);
+        let hits = search(&root, &mut embedder, "rust memory", "", 3).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|h| !h.chunk.is_empty()));
     }
 }

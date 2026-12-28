@@ -8,7 +8,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 /// The bytes percent-encoded in a `path=` query value (design D6): everything
 /// except the unreserved characters and `/`, so a filename containing `&`,
 /// `#`, `?`, a space, or a non-ASCII character cannot break out of the value.
-const PATH_ENCODE: &AsciiSet = &CONTROLS
+pub(super) const PATH_ENCODE: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'!')
     .add(b'"')
@@ -119,35 +119,50 @@ fn link_target(root: &Path, rel: &str, from: &str, target: &str) -> LinkAction {
         return LinkAction::Keep;
     }
     // A target beginning with `/` resolves against the memory root; otherwise
-    // against the shown file's directory. `paths::resolve` applies the same
-    // safety rules as the rest of the tool, refusing `..` traversal out of the
-    // root and symlinks that leave it.
-    let input = if path.starts_with('/') {
-        path.to_string()
-    } else {
-        match rel.rsplit_once('/') {
-            Some((dir, _)) => format!("{dir}/{path}"),
-            None => path.to_string(),
+    // against the shown file's directory, falling back to the memory root when
+    // no file exists at the directory-relative path. `paths::resolve` applies
+    // the same safety rules as the rest of the tool, refusing `..` traversal
+    // out of the root and symlinks that leave it.
+    let key = if path.starts_with('/') {
+        match resolve_file_key(root, path) {
+            Ok(Some(key)) => key,
+            Ok(None) => return LinkAction::Keep,
+            Err(()) => return LinkAction::Refuse,
         }
-    };
-    let resolved = match crate::paths::resolve(root, &input) {
-        Ok(resolved) => resolved,
-        Err(_) => return LinkAction::Refuse,
-    };
-    // The root itself, a directory, and a missing path are not files the
-    // Reader can open, so the link keeps its written target.
-    if resolved.is_root || !resolved.path.is_file() {
-        return LinkAction::Keep;
-    }
-    let key = match crate::ops::rel_key(root, &resolved) {
-        Ok(key) => key,
-        Err(_) => return LinkAction::Keep,
+    } else if let Some((dir, _)) = rel.rsplit_once('/') {
+        let dir_input = format!("{dir}/{path}");
+        match resolve_file_key(root, &dir_input) {
+            Ok(Some(key)) => key,
+            Ok(None) => match resolve_file_key(root, path) {
+                Ok(Some(key)) => key,
+                Ok(None) => return LinkAction::Keep,
+                Err(()) => return LinkAction::Refuse,
+            },
+            Err(()) => return LinkAction::Refuse,
+        }
+    } else {
+        match resolve_file_key(root, path) {
+            Ok(Some(key)) => key,
+            Ok(None) => return LinkAction::Keep,
+            Err(()) => return LinkAction::Refuse,
+        }
     };
     LinkAction::Rewrite(format!(
         "/file?path={}&from={}",
         utf8_percent_encode(&key, PATH_ENCODE),
         from
     ))
+}
+
+/// Resolve `input` against `root`, returning `Ok(Some(key))` for an existing
+/// non-root file, `Ok(None)` for a missing path / directory / root, or
+/// `Err(())` when `paths::resolve` refuses the path (escape or outside symlink).
+fn resolve_file_key(root: &Path, input: &str) -> Result<Option<String>, ()> {
+    let resolved = crate::paths::resolve(root, input).map_err(|_| ())?;
+    if resolved.is_root || !resolved.path.is_file() {
+        return Ok(None);
+    }
+    Ok(crate::ops::rel_key(root, &resolved).ok())
 }
 
 /// Whether a target is a URL with a scheme (`https:`, `mailto:`, `data:`, …)
@@ -411,5 +426,60 @@ mod tests {
         let set = PATH_ENCODE;
         let encoded = utf8_percent_encode("a#b-c_d.e~f/g", set).to_string();
         assert_eq!(encoded, "a%23b-c_d.e~f/g");
+    }
+
+    #[test]
+    fn unprefixed_store_relative_link_from_nested_file_falls_back_to_root() {
+        let root = root_with(&[
+            ("dreaming/last-run.md", ""),
+            ("dreaming/findings/2026-12-17-proposal.md", ""),
+        ]);
+        let html = render(
+            "[proposal](dreaming/findings/2026-12-17-proposal.md)\n",
+            &root,
+            "dreaming/last-run.md",
+            "changes",
+        );
+        assert!(
+            html.contains(
+                r#"href="/file?path=dreaming/findings/2026-12-17-proposal.md&amp;from=changes""#
+            ),
+            "unprefixed store-relative link should fall back to root: {html}"
+        );
+    }
+
+    #[test]
+    fn directory_relative_link_takes_precedence_over_store_root_fallback() {
+        let root = root_with(&[
+            ("projects/alpha.md", ""),
+            ("projects/notes/ideas.md", ""),
+            ("notes/ideas.md", ""),
+        ]);
+        let html = render(
+            "[ideas](notes/ideas.md)\n",
+            &root,
+            "projects/alpha.md",
+            "files",
+        );
+        assert!(
+            html.contains(r#"href="/file?path=projects/notes/ideas.md&amp;from=files""#),
+            "directory-relative link must win when both exist: {html}"
+        );
+    }
+
+    #[test]
+    fn traversal_link_from_nested_file_is_refused_without_root_fallback() {
+        let root = root_with(&[("projects/alpha.md", ""), ("secrets.txt", "")]);
+        let html = render(
+            "[escape](../../secrets.txt)\n",
+            &root,
+            "projects/alpha.md",
+            "changes",
+        );
+        assert!(
+            !html.contains("<a"),
+            "must refuse traversal without fallback: {html}"
+        );
+        assert!(html.contains("escape"), "{html}");
     }
 }

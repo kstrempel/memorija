@@ -144,22 +144,24 @@ impl Memorija {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    match cli::parse_command() {
-        cli::Command::Serve(args) => match serve::run_server(args.transport()).await {
+    let parsed = cli::parse_cli();
+    let cli_root = parsed.root.as_deref();
+    match parsed.command {
+        cli::Command::Serve(args) => match serve::run_server(cli_root, args.transport()).await {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Error: {error}");
                 std::process::ExitCode::FAILURE
             }
         },
-        cli::Command::Web(args) => match web::run_web(&args).await {
+        cli::Command::Web(args) => match web::run_web(cli_root, &args).await {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("Error: {error}");
                 std::process::ExitCode::FAILURE
             }
         },
-        command => match inspect::run(&command) {
+        command => match inspect::run(cli_root, &command) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("{message}");

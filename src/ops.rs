@@ -482,8 +482,9 @@ fn restore(store: &Path, root: &Path, args: &MemoryArgs) -> Result<String, Strin
             args.path
         ));
     }
-    let meta = std::fs::symlink_metadata(&target.path).map_err(|_| missing(&args.path))?;
-    if meta.is_dir() {
+    if let Ok(meta) = std::fs::symlink_metadata(&target.path)
+        && meta.is_dir()
+    {
         return Err(format!("Error: The path {} is a directory", args.path));
     }
 
@@ -627,9 +628,7 @@ fn effective_description(
         return Ok(Some(text.to_string()));
     }
     let rel = rel_key(root, target)?;
-    Ok(versions::read(store, &rel)?
-        .last()
-        .and_then(|record| record.description.clone()))
+    versions::latest_description(store, &rel)
 }
 
 /// Write new file content through the same path `create` uses: ensure the
@@ -1585,18 +1584,38 @@ mod tests {
     }
 
     #[test]
-    fn restore_of_deleted_file_is_refused() {
+    fn restore_of_deleted_file_recreates_file_and_appends_record() {
         let root = setup("restore-deleted");
-        let mut create_args = args("create", "/memories/notes.txt");
+        let mut create_args = args("create", "/memories/sub/notes.txt");
         create_args.file_text = Some("first\n".to_string());
+        create_args.description = Some("important note".to_string());
         run(&root, &create_args).unwrap();
-        run(&root, &args("delete", "/memories/notes.txt")).unwrap();
+        run(&root, &args("delete", "/memories/sub")).unwrap();
+        assert!(!root.join("sub/notes.txt").exists());
 
-        let mut restore_args = args("restore", "/memories/notes.txt");
+        let mut restore_args = args("restore", "/memories/sub/notes.txt");
+        restore_args.version = Some(1);
+        let out = run(&root, &restore_args).unwrap();
+        assert!(out.contains("Restored"), "{out}");
+        assert_eq!(
+            fs::read_to_string(root.join("sub/notes.txt")).unwrap(),
+            "first\n"
+        );
+
+        let history = run(&root, &args("history", "/memories/sub/notes.txt")).unwrap();
+        assert!(history.contains("v2\t"), "{history}");
+        assert!(history.contains("restore"), "{history}");
+        assert!(history.contains("important note"), "{history}");
+    }
+
+    #[test]
+    fn restore_targeting_directory_is_refused() {
+        let root = setup("restore-dir");
+        fs::create_dir_all(root.join("dir")).unwrap();
+        let mut restore_args = args("restore", "/memories/dir");
         restore_args.version = Some(1);
         let err = run(&root, &restore_args).unwrap_err();
-        assert!(err.contains("does not exist"), "{err}");
-        assert!(!root.join("notes.txt").exists());
+        assert!(err.contains("directory"), "{err}");
     }
 
     #[test]

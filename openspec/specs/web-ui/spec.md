@@ -326,12 +326,17 @@ Selecting a change or a file SHALL show it in the Reader at its own address carr
 
 ### Requirement: Changes appear without manual reload
 
-While any screen is open, the viewer SHALL detect newly recorded changes in the version store and newly appearing or disappearing files in the memory root, and update the visible screen automatically without the user reloading or losing live updates when switching screens.
+While any screen is open, the viewer SHALL detect newly recorded changes in the version store and newly appearing, modified, or disappearing files anywhere under the memory root (including subdirectories), and update the visible screen automatically without the user reloading or losing live updates when switching screens.
 
 #### Scenario: Agent records a change while the page is open
 
 - **WHEN** an agent session records a new version of a memory file while the Changes screen is open
 - **THEN** the feed gains that change within a few seconds without user action
+
+#### Scenario: External change in a subdirectory is detected
+
+- **WHEN** a file in a subdirectory of the memory root is created, modified, or deleted outside the `memory` tool while the viewer is open
+- **THEN** the viewer detects the change and updates the open screen within a few seconds without a reload
 
 #### Scenario: Agent records a change while the Reader is open
 
@@ -1260,12 +1265,17 @@ viewer, and SHALL request nothing from a third-party origin.
 
 ### Requirement: Reader opens links between memory documents
 
-When the Reader renders a memory file's markdown, a link whose target resolves to an existing file under the memory root SHALL become an in-app link that opens that file in the Reader, in the current content and in every recorded version. Every other link SHALL keep the target written in the document.
+When the Reader renders a memory file's markdown, a link whose target resolves to an existing file under the memory root SHALL become an in-app link that opens that file in the Reader (preserving the originating list context `changes`, `files`, or `search`), in the current content and in every recorded version. Every other link SHALL keep the target written in the document.
 
 #### Scenario: Relative link to an existing memory file
 
 - **WHEN** a memory file contains a link such as `[alpha](projects/alpha.md)` and that file exists in the memory root
 - **THEN** the Reader renders the link so that following it opens that file in the Reader, without leaving the viewer
+
+#### Scenario: Link opened from Search preserves search context
+
+- **WHEN** the user opens a file from the Search screen and follows an internal link to another memory file
+- **THEN** the opened file's back link still returns to the Search screen
 
 #### Scenario: Link in a recorded version
 
@@ -1304,7 +1314,7 @@ When the Reader renders a memory file's markdown, a link whose target resolves t
 
 ### Requirement: Memory-file links resolve against the shown file
 
-A relative link target SHALL resolve against the directory of the file being rendered, a target beginning with `/` SHALL resolve against the memory root, and a leading `/memories` SHALL be accepted as the rest of the tool accepts it. A target that resolves to the memory root itself SHALL NOT become an in-app file link.
+A relative link target SHALL resolve against the directory of the file being rendered, falling back to resolving against the memory root when no file exists at the directory-relative path; a target beginning with `/` SHALL resolve against the memory root, and a leading `/memories` SHALL be accepted as the rest of the tool accepts it. A target that resolves to the memory root itself SHALL NOT become an in-app file link.
 
 #### Scenario: Sibling link
 
@@ -1320,6 +1330,16 @@ A relative link target SHALL resolve against the directory of the file being ren
 
 - **WHEN** a file in a nested directory links to `/notes/ideas.md` and `notes/ideas.md` exists
 - **THEN** the link opens `notes/ideas.md` in the Reader
+
+#### Scenario: Unprefixed store-relative link from a nested file
+
+- **WHEN** `dreaming/last-run.md` links to `dreaming/findings/2026-12-17-proposal.md` (without a leading `/`), no file exists at `dreaming/dreaming/findings/2026-12-17-proposal.md`, and `dreaming/findings/2026-12-17-proposal.md` exists
+- **THEN** the link opens `dreaming/findings/2026-12-17-proposal.md` in the Reader
+
+#### Scenario: Directory-relative link takes precedence over store-root fallback
+
+- **WHEN** `projects/alpha.md` links to `notes/ideas.md` and both `projects/notes/ideas.md` and `notes/ideas.md` exist
+- **THEN** the link opens `projects/notes/ideas.md` in the Reader
 
 #### Scenario: Prefixed link
 
@@ -1373,3 +1393,22 @@ Rewriting document links SHALL NOT create, change, or delete any memory file or 
 
 - **WHEN** a link that escapes the memory root is rendered as text
 - **THEN** no content outside the memory root is fetched or shown
+
+### Requirement: Direct memory-file URLs open in the Reader
+
+When a browser requests a non-API path that is not a built-in viewer route or asset and that path resolves safely to an existing file under the memory root, the viewer SHALL redirect to the Reader address for that file. Requests for paths that do not match an existing file under the memory root, or that attempt to escape the memory root, SHALL continue to serve the viewer shell (which displays the not-found screen) without exposing anything outside the root.
+
+#### Scenario: Direct request to an existing memory file path
+
+- **WHEN** a client requests `GET /dreaming/findings/2026-12-17-proposal.md` and `dreaming/findings/2026-12-17-proposal.md` exists under the memory root
+- **THEN** the server responds with a redirect to `/file?path=dreaming/findings/2026-12-17-proposal.md`
+
+#### Scenario: Direct request to a missing memory file path
+
+- **WHEN** a client requests `GET /dreaming/findings/missing.md` and no such file exists under the memory root
+- **THEN** the server serves the viewer shell, which renders the not-found screen
+
+#### Scenario: Direct request attempting traversal outside the memory root
+
+- **WHEN** a client requests a path that escapes the memory root via traversal or symlink
+- **THEN** the server does not redirect or expose any external file and serves the viewer shell

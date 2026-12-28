@@ -35,6 +35,35 @@ pub fn resolve() -> std::io::Result<PathBuf> {
     Ok(root_in(Path::new(&home)))
 }
 
+/// Resolve the memory root with explicit overrides: `--root` takes precedence,
+/// then a non-empty `MEMORIJA_ROOT` environment variable, then `~/.memorija/memories`.
+pub fn resolve_with(cli_root: Option<&Path>) -> std::io::Result<PathBuf> {
+    resolve_with_env(cli_root, std::env::var_os("MEMORIJA_ROOT"))
+}
+
+fn resolve_with_env(
+    cli_root: Option<&Path>,
+    env_root: Option<std::ffi::OsString>,
+) -> std::io::Result<PathBuf> {
+    if let Some(path) = cli_root {
+        return Ok(path.to_path_buf());
+    }
+    if let Some(env) = env_root
+        && !env.is_empty()
+    {
+        return Ok(PathBuf::from(env));
+    }
+    resolve()
+}
+
+/// The shared model cache directory (`~/.memorija/models`) when a home
+/// directory is available, so overriding the memory root does not re-download
+/// the embedding model.
+pub fn default_models_dir() -> Option<PathBuf> {
+    let home = home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE")).ok()?;
+    Some(Path::new(&home).join(".memorija").join("models"))
+}
+
 /// Pick the home directory from the variables that can define it, preferring
 /// `HOME` so macOS and Linux are unaffected.
 fn home_from(
@@ -144,6 +173,24 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.join("projects/notes.txt")).unwrap(),
             "kept"
+        );
+    }
+
+    #[test]
+    fn resolve_with_prefers_cli_root_then_env_then_home() {
+        let cli = Path::new("/tmp/cli-root");
+        let env = std::ffi::OsString::from("/tmp/env-root");
+        assert_eq!(
+            resolve_with_env(Some(cli), Some(env.clone())).unwrap(),
+            PathBuf::from("/tmp/cli-root")
+        );
+        assert_eq!(
+            resolve_with_env(None, Some(env)).unwrap(),
+            PathBuf::from("/tmp/env-root")
+        );
+        assert_eq!(
+            resolve_with_env(None, Some(std::ffi::OsString::from(""))).unwrap(),
+            resolve().unwrap()
         );
     }
 }

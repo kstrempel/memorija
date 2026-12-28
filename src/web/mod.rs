@@ -144,7 +144,7 @@ fn app_with(root: PathBuf, searcher: Searcher) -> Router {
 /// plus the memory root's top-level shape (entry count + newest mtime).
 /// Cheap metadata-only reads; a recorded change always moves the store pair,
 /// and a file created or removed without a record still moves the root pair.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MovementSignal {
     store_mtime: u128,
     store_size: u64,
@@ -184,22 +184,38 @@ fn store_signal(store: &Path) -> (u128, u64) {
     (newest_mtime, total_size)
 }
 
-/// The memory root's top-level shape (design D3): the number of entries and
-/// the newest modification time among them. Metadata only; creating or
-/// removing a top-level entry moves at least one of the two.
+/// The memory root's recursive metadata shape: total visible entry count and
+/// newest modification time across all files and subdirectories (symlinks and
+/// hidden entries skipped, matching `walk_files`).
 fn root_signal(root: &Path) -> (u64, u128) {
-    let mut entries = 0u64;
-    let mut newest_mtime = 0u128;
-    if let Ok(dir) = std::fs::read_dir(root) {
-        for entry in dir.flatten() {
-            entries += 1;
-            if let Ok(meta) = entry.metadata()
-                && let Some(nanos) = mtime_nanos(&meta)
-            {
-                newest_mtime = newest_mtime.max(nanos);
+    fn walk(dir: &Path, entries_count: &mut u64, newest_mtime: &mut u128) {
+        let Ok(dir_entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in dir_entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            *entries_count += 1;
+            if let Some(nanos) = mtime_nanos(&meta) {
+                *newest_mtime = (*newest_mtime).max(nanos);
+            }
+            if meta.is_dir() {
+                walk(&path, entries_count, newest_mtime);
             }
         }
     }
+
+    let mut entries = 0u64;
+    let mut newest_mtime = 0u128;
+    walk(root, &mut entries, &mut newest_mtime);
     (entries, newest_mtime)
 }
 
@@ -243,8 +259,11 @@ async fn poll_store(root: PathBuf, mut signal: MovementSignal, events: watch::Se
 
 /// Run the `web` subcommand: resolve the memory root (never creating it — a
 /// fresh machine shows the empty state), bind, and serve until interrupted.
-pub async fn run_web(args: &cli::WebArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let root = crate::root::resolve()?;
+pub async fn run_web(
+    cli_root: Option<&Path>,
+    args: &cli::WebArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::root::resolve_with(cli_root)?;
     eprintln!("memorija: memory root: {}", root.display());
     if !args.host.is_loopback() {
         eprintln!(
@@ -398,14 +417,27 @@ fn asset_response_bytes(
     response
 }
 
-/// Every other path (design D1, D10): the shell for a screen address the
-/// client routes itself (including its not-found screen), and a plain JSON
-/// 404 for unknown API paths so a typo never masquerades as a page.
-async fn fallback(uri: axum::http::Uri) -> axum::response::Response {
+/// Every other path (design D1, D10): redirect paths that resolve safely to
+/// an existing file under the memory root to the Reader, return a plain JSON
+/// 404 for unknown API paths so a typo never masquerades as a page, and serve
+/// the shell for everything else so the client renders its not-found screen.
+async fn fallback(State(state): State<WebState>, uri: axum::http::Uri) -> axum::response::Response {
     let path = uri.path();
     if path == "/api" || path.starts_with("/api/") {
         return api_error(StatusCode::NOT_FOUND, format!("No API endpoint at {path}"))
             .into_response();
+    }
+    if let Ok(decoded) = percent_encoding::percent_decode_str(path).decode_utf8()
+        && let Ok(resolved) = crate::paths::resolve(&state.root, &decoded)
+        && !resolved.is_root
+        && resolved.path.is_file()
+        && let Ok(key) = crate::ops::rel_key(&state.root, &resolved)
+    {
+        let target = format!(
+            "/file?path={}",
+            percent_encoding::utf8_percent_encode(&key, markdown::PATH_ENCODE)
+        );
+        return axum::response::Redirect::to(&target).into_response();
     }
     shell().await
 }
@@ -900,6 +932,7 @@ async fn api_file(
     // `changes`, the Reader's own default.
     let from = match query.from.as_deref() {
         Some("files") => "files",
+        Some("search") => "search",
         _ => "changes",
     };
     let store = crate::versions::store_dir(&state.root);
@@ -2759,5 +2792,94 @@ mod tests {
             before_store,
             "version store unchanged"
         );
+    }
+
+    #[test]
+    fn movement_signal_detects_subdirectory_file_changes() {
+        let home = temp_dir("web-sub-signal");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("projects/alpha")).unwrap();
+        std::fs::write(root.join("projects/alpha/notes.md"), "v1\n").unwrap();
+
+        let s1 = MovementSignal::of(&root);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("projects/alpha/extra.md"), "new\n").unwrap();
+        let s2 = MovementSignal::of(&root);
+        assert_ne!(s1, s2, "creating a file in a subdirectory moves signal");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(root.join("projects/alpha/notes.md"), "v2 edited\n").unwrap();
+        let s3 = MovementSignal::of(&root);
+        assert_ne!(s2, s3, "editing a file in a subdirectory moves signal");
+
+        std::fs::remove_file(root.join("projects/alpha/extra.md")).unwrap();
+        let s4 = MovementSignal::of(&root);
+        assert_ne!(s3, s4, "deleting a file in a subdirectory moves signal");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_file_preserves_from_search_on_document_links() {
+        let home = temp_dir("web-from-search");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        std::fs::write(root.join("projects/alpha.md"), "see [beta](beta.md)\n").unwrap();
+        std::fs::write(root.join("projects/beta.md"), "beta\n").unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, body) = http_get(port, "/api/file?path=projects/alpha.md&from=search");
+        assert_eq!(status, 200, "{body}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let html = json["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="/file?path=projects/beta.md&amp;from=search""#),
+            "from=search preserved: {html}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_memory_path_redirects_to_reader_when_file_exists() {
+        let home = temp_dir("web-direct-redirect");
+        let root = root::root_in(&home);
+        std::fs::create_dir_all(root.join("dreaming/findings")).unwrap();
+        std::fs::write(
+            root.join("dreaming/findings/2026-12-17-proposal.md"),
+            "status: proposed\n",
+        )
+        .unwrap();
+        let port = spawn_app(root).await;
+
+        let (status, head, _) = http_get_bytes(port, "/dreaming/findings/2026-12-17-proposal.md");
+        assert_eq!(status, 303, "{head}");
+        assert!(
+            head.lines().any(|l| l.eq_ignore_ascii_case(
+                "location: /file?path=dreaming/findings/2026-12-17-proposal.md"
+            )),
+            "expected Location redirect to Reader: {head}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_missing_or_traversal_path_serves_shell_without_redirect() {
+        let outside = temp_dir("web-direct-outside");
+        std::fs::write(outside.join("secrets.txt"), "top secret\n").unwrap();
+        let home = temp_dir("web-direct-missing");
+        let root = root::root_in(&home);
+        root::ensure(&root).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secrets.txt"), root.join("leak.md")).unwrap();
+        let port = spawn_app(root).await;
+
+        for path in [
+            "/dreaming/findings/missing.md",
+            "/../secrets.txt",
+            "/leak.md",
+        ] {
+            let (status, head, body) = http_get_bytes(port, path);
+            assert_eq!(status, 200, "path={path}: {head}");
+            let html = String::from_utf8(body).unwrap();
+            assert!(html.contains("/app.js"), "serves shell for {path}");
+            assert!(!html.contains("top secret"), "no leak for {path}");
+        }
     }
 }

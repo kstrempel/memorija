@@ -286,9 +286,31 @@ pub(crate) fn canonical_path(path: &str) -> String {
 /// The description of a path's latest record, or `None` when the path has no
 /// records or its latest record carries no description.
 pub fn latest_description(store: &Path, rel_path: &str) -> Result<Option<String>, String> {
+    Ok(latest_meta(store, rel_path)?.and_then(|(_, description)| description))
+}
+
+/// The `(seq, description)` of a path's latest record, or `None` when the
+/// path has no records. Reads only the final record from the store file.
+pub fn latest_meta(store: &Path, rel_path: &str) -> Result<Option<(u64, Option<String>)>, String> {
     let file = record_file(store, rel_path)?;
-    let raw = match std::fs::read_to_string(&file) {
-        Ok(raw) => raw,
+    Ok(read_last_record(&file)?.map(|record| (record.seq, record.description)))
+}
+
+/// The sequence number of a store file's last record, or 0 when it is new.
+fn latest_seq(file: &Path) -> Result<u64, String> {
+    Ok(read_last_record(file)?
+        .map(|record| record.seq)
+        .unwrap_or(0))
+}
+
+/// Read and parse only the final non-empty line of a JSONL store file by
+/// seeking from the end, avoiding full-history reads when only the latest
+/// record is needed.
+fn read_last_record(file: &Path) -> Result<Option<Record>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut handle = match std::fs::File::open(file) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(format!(
@@ -297,32 +319,66 @@ pub fn latest_description(store: &Path, rel_path: &str) -> Result<Option<String>
             ));
         }
     };
-    match raw.lines().next_back() {
-        None => Ok(None),
-        Some(line) => serde_json::from_str::<Record>(line)
-            .map(|record| record.description)
-            .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display())),
+    let len = handle
+        .metadata()
+        .map_err(|e| format!("Error: cannot inspect {}: {e}", file.display()))?
+        .len();
+    if len == 0 {
+        return Ok(None);
     }
-}
 
-/// The sequence number of a store file's last record, or 0 when it is new.
-fn latest_seq(file: &Path) -> Result<u64, String> {
-    let raw = match std::fs::read_to_string(file) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => {
-            return Err(format!(
-                "Error: cannot read the version store {}: {e}",
-                file.display()
-            ));
+    const CHUNK: u64 = 8192;
+    let mut end = len;
+    let mut tail = Vec::new();
+    let mut buf = [0u8; CHUNK as usize];
+
+    // Walk backwards until we have the final non-empty line bounded by a
+    // preceding newline or the start of the file.
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let to_read = (end - start) as usize;
+        handle
+            .seek(SeekFrom::Start(start))
+            .and_then(|_| handle.read_exact(&mut buf[..to_read]))
+            .map_err(|e| {
+                format!(
+                    "Error: cannot read the version store {}: {e}",
+                    file.display()
+                )
+            })?;
+
+        let mut combined = Vec::with_capacity(to_read + tail.len());
+        combined.extend_from_slice(&buf[..to_read]);
+        combined.extend_from_slice(&tail);
+        tail = combined;
+
+        // Trim trailing newlines/CRs only if we haven't found non-whitespace yet.
+        while tail.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
+            tail.pop();
         }
-    };
-    match raw.lines().next_back() {
-        None => Ok(0),
-        Some(line) => serde_json::from_str::<Record>(line)
-            .map(|record| record.seq)
-            .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display())),
+        if tail.is_empty() {
+            end = start;
+            continue;
+        }
+        if let Some(pos) = tail.iter().rposition(|&b| b == b'\n') {
+            let line_bytes = &tail[pos + 1..];
+            let line = std::str::from_utf8(line_bytes)
+                .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display()))?;
+            return serde_json::from_str::<Record>(line)
+                .map(Some)
+                .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display()));
+        }
+        end = start;
     }
+
+    if tail.is_empty() {
+        return Ok(None);
+    }
+    let line = std::str::from_utf8(&tail)
+        .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display()))?;
+    serde_json::from_str::<Record>(line)
+        .map(Some)
+        .map_err(|e| format!("Error: corrupt version record in {}: {e}", file.display()))
 }
 
 /// Seconds since the Unix epoch.
@@ -792,5 +848,23 @@ mod tests {
         let records = read(&store, "notes.txt").unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].content, "two\n");
+    }
+
+    #[test]
+    fn latest_meta_reads_final_record_including_large_histories() {
+        let store = setup("versions-tail-read");
+        // Write >16 KiB across multiple versions so tail-reading spans chunks.
+        let big = "x".repeat(10_000);
+        append(&store, "big.md", &big, "create", Some("first")).unwrap();
+        append(&store, "big.md", "updated\n", "str_replace", Some("second")).unwrap();
+
+        let (seq, desc) = latest_meta(&store, "big.md").unwrap().unwrap();
+        assert_eq!(seq, 2);
+        assert_eq!(desc.as_deref(), Some("second"));
+        assert_eq!(
+            latest_description(&store, "big.md").unwrap().as_deref(),
+            Some("second")
+        );
+        assert_eq!(latest_meta(&store, "missing.md").unwrap(), None);
     }
 }

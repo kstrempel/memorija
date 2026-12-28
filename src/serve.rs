@@ -11,8 +11,11 @@ use rmcp::ServiceExt;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 
-pub async fn run_server(transport: Transport) -> Result<(), Box<dyn std::error::Error>> {
-    let root = root::resolve()?;
+pub async fn run_server(
+    cli_root: Option<&std::path::Path>,
+    transport: Transport,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = root::resolve_with(cli_root)?;
     root::ensure(&root)?;
     match transport {
         Transport::Stdio => {
@@ -36,10 +39,7 @@ pub async fn run_server(transport: Transport) -> Result<(), Box<dyn std::error::
             let address = SocketAddr::new(host, port);
             let listener = tokio::net::TcpListener::bind(address)
                 .await
-                .unwrap_or_else(|error| {
-                    eprintln!("Error: cannot bind {address}: {error}");
-                    std::process::exit(1);
-                });
+                .map_err(|error| format!("cannot bind {address}: {error}"))?;
             eprintln!(
                 "memorija: serving MCP over Streamable HTTP at http://{}:{port}/mcp",
                 display_host(host)
